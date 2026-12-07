@@ -8,8 +8,8 @@ on:
       site:
         description: Which site
         type: choice
-        options: [test, live]
-        default: test
+        options: [live, test]
+        default: live
       now:
         description: Publish without waiting for two quiet minutes
         type: boolean
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        site: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.site) || '["test"]') }}
+        site: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.site) || '["live"]') }}
     concurrency:
       group: publish-${{ matrix.site }}
       cancel-in-progress: false

@@ -185,7 +185,8 @@ def pages(files, uids):
     # each page keeps the id moss gave it when it was first published, so its address history holds
     for path, data in want.items():
         if path in uids and data.startswith(b"---\n") and b"\nuid:" not in data.split(b"\n---", 1)[0]:
-            want[path] = data.replace(b"---\n", f"---\nuid: {json.dumps(uids[path])}\n".encode(), 1)
+            end = data.index(b"\n---", 3) + 1  # where moss itself writes it
+            want[path] = data[:end] + f"uid: {uids[path]}\n".encode() + data[end:]
     return want
 
 
