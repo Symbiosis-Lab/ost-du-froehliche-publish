@@ -1,0 +1,50 @@
+name: Publish
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Which site
+        type: choice
+        options: [test, live]
+        default: test
+      now:
+        description: Publish without waiting for two quiet minutes
+        type: boolean
+        default: false
+      gone_on_purpose:
+        description: Publish although many of the site's own pages are gone
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    strategy:
+      fail-fast: false
+      matrix:
+        site: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.site) || '["test"]') }}
+    concurrency:
+      group: publish-${{ matrix.site }}
+      cancel-in-progress: false
+    environment: ${{ matrix.site }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Publish if the folder changed
+        run: python3 -I publish.py "$SITE" $FLAGS
+        env:
+          SITE: ${{ matrix.site }}
+          FLAGS: ${{ inputs.now && '--now' || '' }} ${{ inputs.gone_on_purpose && '--gone-on-purpose' || '' }}
+          NC_URL: ${{ secrets.NC_URL }}
+          NC_USER: ${{ secrets.NC_USER }}
+          NC_PASSWORD: ${{ secrets.NC_PASSWORD }}
+          MOSS_PUBLIC_JSON: ${{ secrets.MOSS_PUBLIC_JSON }}
+          MOSS_SECRET_KEY: ${{ secrets.MOSS_SECRET_KEY }}
