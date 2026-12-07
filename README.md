@@ -5,6 +5,7 @@ The gift guide [Ost, du Fröhliche!](https://ost-du-froehliche.mosspub.page) is 
 - Nothing runs on the Nextcloud server. GitHub reads the folder over WebDAV, the way any Nextcloud app does.
 - A visitor's page is published as its name, its text and its links, wherever it is copied to: no HTML, no scripts, no settings of its own.
 - Nothing is published, and the run fails, when the home page or the guest folder is missing, or when more than three of the site's own pages are gone at once. Run the workflow by hand with "gone on purpose" when that was meant.
+- After every run the guide's Geheimtipps page is opened; the run fails when it does not answer.
 - The publishing key and the Nextcloud login are secrets of this repository. What moss remembers between runs is kept in a Nextcloud folder shared with nobody.
 
 Run the workflow by hand from the Actions tab to publish at once, or to publish the test copy.
