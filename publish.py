@@ -234,6 +234,9 @@ mark = hashlib.sha256(pathlib.Path(__file__).read_bytes() + bytes([guests_there]
 state = load_state()
 age = time.time() - entries[""][3]
 if mark == state.get("published"):
+    if entries[""][3] > state.get("published_at", 0):  # changed and changed back: the site still shows the folder
+        state["published_at"] = time.time()
+        save_state(state)
     say("Nothing new since the last publish.")
     sys.exit(0)
 if "--now" not in flags and age < QUIET:
@@ -303,7 +306,7 @@ with tarfile.open(fileobj=buf, mode="w:gz") as t:
     for part in REMEMBERED:
         if (out / part).exists():
             t.add(out / part, part)
-state.update(published=mark, own=len(own), held=None, why=None, retry=False)
+state.update(published=mark, published_at=time.time(), own=len(own), held=None, why=None, retry=False)
 save_state(state, buf.getvalue())
 guests = sum(k.startswith(GUESTS + "/") and not k.endswith("/index.md") for k in want)
 line = next((l for l in report.splitlines() if l.startswith("Published ")), "Published.")
