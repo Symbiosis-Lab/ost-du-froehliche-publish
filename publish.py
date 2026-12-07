@@ -32,6 +32,7 @@ PICTURES = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 THEME = (".moss/config.toml", ".moss/redirects.json", ".moss/templates/", ".moss/theme/")
 REMEMBERED = (".moss/state.toml", ".moss/deploy", ".moss/data")
 QUIET = 120
+RETRY = 600
 MOSS = ["npx", "-y", "@symbiosis-lab/moss@0.15.30"]
 flags = set(sys.argv[2:])
 
@@ -174,9 +175,6 @@ def pages(files, uids):
                 names.add((section, slug))
                 r = section / (re.sub(r"[^\w ,.&–-]", " ", title).strip(" .") + (f" {n}" if n > 1 else "") + ".md")
                 guest_sections.add(section)
-            # the id moss gave this page when it was first published, so its address history holds
-            if "\nuid:" not in data.split("\n---\n", 1)[0] and r.as_posix() in uids:
-                data = data.replace("---\n", f"---\nuid: {json.dumps(uids[r.as_posix()])}\n", 1)
             data = data.encode()
         want[r.as_posix()] = data
     # Keep the guest folder's page when it is empty; list a category only when it holds a tip.
@@ -184,6 +182,10 @@ def pages(files, uids):
     for section in guest_sections:
         extra = "search_engines: false\nchildren_depth: all\n" if section == P(GUESTS) else ""
         want[(section / "index.md").as_posix()] = f"---\ntitle: {section.name}\nnav: false\n{extra}---\n".encode()
+    # each page keeps the id moss gave it when it was first published, so its address history holds
+    for path, data in want.items():
+        if path in uids and data.startswith(b"---\n") and b"\nuid:" not in data.split(b"\n---", 1)[0]:
+            want[path] = data.replace(b"---\n", f"---\nuid: {json.dumps(uids[path])}\n".encode(), 1)
     return want
 
 
@@ -210,12 +212,17 @@ def summary(text):
             f.write(text + "\n")
 
 
-def hold(state, mark, why):
-    """Publish nothing; fail this run once, so GitHub mails it; later runs with the folder unchanged stay quiet."""
-    state.update(held=mark, why=why)
+def hold(state, mark, why, retry=False):
+    """Publish nothing. The first time for this state of the folder the run fails, so GitHub mails it;
+    later runs stay quiet until the folder changes, or, with retry, try again every RETRY seconds."""
+    first = state.get("held") != mark
+    state.update(held=mark, why=why, held_at=time.time(), retry=retry)
     save_state(state)
     summary(f"**Not published:** {why}")
-    sys.exit(f"::error::Not published: {why}")
+    if first:
+        sys.exit(f"::error::Not published: {why}")
+    say(f"Still not published: {why}")
+    sys.exit(0)
 
 
 entries = listing()
@@ -231,7 +238,8 @@ if mark == state.get("published"):
 if "--now" not in flags and age < QUIET:
     say(f"The folder changed {int(age)} s ago; it is published once it has been quiet for {QUIET} s.")
     sys.exit(0)
-if "--now" not in flags and mark == state.get("held"):
+if (mark == state.get("held") and not flags & {"--now", "--gone-on-purpose"}
+        and not (state.get("retry") and time.time() - state.get("held_at", 0) > RETRY)):
     say(f"Still not published, and nothing changed since: {state.get('why')}")
     sys.exit(0)
 
@@ -278,7 +286,7 @@ say(report)
 if "--dry-run" in flags:
     sys.exit(run.returncode)
 if run.returncode:
-    hold(state, mark, "moss refused: " + report.strip()[-400:])
+    hold(state, mark, "moss refused: " + report.strip()[-400:], retry=True)
 
 # moss writes an id into each page it publishes for the first time; keep them for the next run's fresh copy
 for path in want:
@@ -294,7 +302,7 @@ with tarfile.open(fileobj=buf, mode="w:gz") as t:
     for part in REMEMBERED:
         if (out / part).exists():
             t.add(out / part, part)
-state.update(published=mark, own=len(own), held=None, why=None)
+state.update(published=mark, own=len(own), held=None, why=None, retry=False)
 save_state(state, buf.getvalue())
 guests = sum(k.startswith(GUESTS + "/") and not k.endswith("/index.md") for k in want)
 line = next((l for l in report.splitlines() if l.startswith("Published ")), "Published.")
