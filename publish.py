@@ -1,16 +1,18 @@
 """Publish the gift guide "Ost, du Fröhliche!" from its shared Nextcloud folder, once nobody has changed it for two minutes.
 
 GitHub runs this every few minutes. The folder is read over WebDAV; nothing runs on the Nextcloud server.
-Whatever a stranger wrote stays text and links wherever it is copied to; only the pages in OURS go out as they are.
-The publishing key comes from a secret and never enters the folder. What moss must remember between runs
-(its record of the last publish, the ids it gave new pages) is kept in a Nextcloud folder shared with nobody.
+Each run publishes a mirror of the folder as it is. The folder's own .moss/config.toml names Geheimtipps and its
+categories as guest folders, so moss publishes a stranger's page as its name, its text and its links.
+The publishing key comes from a secret and never enters the folder. What moss remembers between runs
+(its record of the last publish) is written back to the folder's .moss.
 
 usage: python3 -I publish.py live|test [--now] [--gone-on-purpose] [--dry-run]
 --now skips the wait, --gone-on-purpose publishes although many of the site's own pages are gone,
 --dry-run asks moss what would change and saves nothing.
-Environment: NC_URL, NC_USER, NC_PASSWORD; to publish also MOSS_PUBLIC_JSON and MOSS_SECRET_KEY.
+Environment: NC_URL, NC_USER, NC_PASSWORD; to publish also MOSS_PUBLIC_JSON and MOSS_SECRET_KEY;
+MOSS_CLI runs that moss binary instead of the pinned release.
 """
-import base64, email.utils, hashlib, html, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, time
+import base64, email.utils, hashlib, io, json, os, pathlib, subprocess, sys, tarfile, tempfile, time
 import unicodedata, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath as P
@@ -22,18 +24,13 @@ if which not in ("live", "test"):
 SITE, FOLDER = {"live": ("ost-du-froehliche", NAME), "test": ("ost-du-froehliche-staging", NAME + " (Test)")}[which]
 STATE = f"Veröffentlichung/{SITE}"
 GUESTS = "Geheimtipps"
-GUEST_CATEGORIES = {
-    "Bücher & Gedanken", "Merch, Spiele & Haltung", "Musik & gute Laune",
-    "Selbermachen & kreativ werden", "Spenden statt Geschenke",
-    "Von hier – lokal & regional", "Zeit & Erlebnisse", "Nicht sicher",
-}
-OURS = {f"{NAME}.md", "Ideen & Links eintragen.md", "footer.md"}
 PICTURES = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 THEME = (".moss/config.toml", ".moss/redirects.json", ".moss/templates/", ".moss/theme/")
-REMEMBERED = (".moss/state.toml", ".moss/deploy", ".moss/data")
+# what moss writes and reads again next run; not part of what the folder says, so it never triggers a publish
+REMEMBERED = (".moss/state.toml", ".moss/deploy/", ".moss/data/")
 QUIET = 120
 RETRY = 600
-MOSS = ["npx", "-y", "@symbiosis-lab/moss@0.15.30"]
+MOSS = [os.environ["MOSS_CLI"]] if os.environ.get("MOSS_CLI") else ["npx", "-y", "@symbiosis-lab/moss@0.15.30"]
 flags = set(sys.argv[2:])
 
 URL = os.environ["NC_URL"].rstrip("/")
@@ -88,106 +85,14 @@ def listing():
 
 
 def read_it(r):
-    """Whether the site is built from this file."""
-    if r.as_posix().startswith(THEME):
+    """Whether the site is built from this file, or moss remembers it."""
+    if r.as_posix().startswith(THEME + REMEMBERED):
         return True
     if any(x.startswith((".", "Icon")) for x in r.parts) or "(conflicted copy" in r.name:
         return False
     kind = r.suffix.lower()
-    if r.parts[0] == GUESTS:
-        known_section = len(r.parts) == 2 or (len(r.parts) == 3 and r.parts[1] in GUEST_CATEGORIES)
-        return known_section and kind == ".md" and r.stem.strip().casefold() != "index"
-    return kind == ".md" or kind in PICTURES
-
-
-LINK = re.compile(r"<(?P<auto>https?://[^\s<>]+)>"
-                  r"|\[(?P<text>[^\[\]\n]*)\]\(<?(?P<url>https?://[^\s()<>]+)>?[^()\n]*\)"
-                  r"|(?P<bare>https?://[^\s<>()\[\]]+)")
-# what a gift may set for itself, each only in this form
-SETTINGS = {"title": r".{1,200}", "cover": r"[\w .-]+\.(svg|png|jpe?g|webp)", "external_url": r"https?://[^\s\"<>]+",
-            "weight": r"-?\d{1,4}", "uid": r"[0-9a-f]{8}"}
-
-
-def inert(text):
-    """Text that can be neither HTML nor a moss block, a wikilink or a picture."""
-    text = html.escape(html.unescape(text), quote=False)
-    for c in "{}[]|":
-        text = text.replace(c, f"&#{ord(c)};")
-    return text.replace(":::", "&#58;&#58;&#58;").replace("!&#91;", "&#33;&#91;")
-
-
-def plain(raw, title, guest):
-    """A page as its name, its text and its links. A gift keeps its SETTINGS, a guest's page has none.
-    Where no address is set, the only link is where the card leads."""
-    raw = raw[:20000].lstrip("﻿")
-    top = re.match(r"---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", raw, flags=re.S)
-    raw = raw[top.end():] if top else raw
-    keep = {"title": title}
-    for line in top[1].splitlines() if top and not guest else ():
-        k, _, v = line.partition(":")
-        v = v.strip()
-        if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'":
-            v = v[1:-1].replace('\\"', '"')
-        if k in SETTINGS and re.fullmatch(SETTINGS[k], v):
-            keep[k] = v
-    links = list(LINK.finditer(raw))
-    address = lambda m: (m["auto"] or m["url"] or m["bare"]).replace('"', "%22")
-    only = links[0] if len(links) == 1 and "external_url" not in keep else None
-    body, at = "", 0
-    for m in links:
-        words = (m["text"] or "").strip()
-        body += inert(raw[at:m.start()])
-        if m is not only or (words and words != address(m)):
-            body += f"[{inert(words or address(m))}](<{address(m)}>)"
-        at = m.end()
-    body += inert(raw[at:])
-    # a line of --- or === would turn the line above it into a heading
-    body = re.sub(r"(?m)^\s*([-=]{2,})\s*$", "", body).strip()
-    if only:
-        keep["external_url"] = address(only)
-    head = "\n".join(f"{k}: {v if k == 'weight' else json.dumps(v, ensure_ascii=False)}" for k, v in keep.items())
-    return f"---\n{head}\n---\n\n{body}\n"
-
-
-def pages(files, uids):
-    """What the publishing folder holds, {path: bytes}, from the shared folder's files {path: bytes}."""
-    want, names = {}, set()
-    guest_sections = {P(GUESTS)}
-    for path, data in sorted(files.items()):
-        r = P(path)
-        kind, guest = r.suffix.lower(), r.parts[0] == GUESTS
-        if path.startswith(THEME):
-            want[path] = data
-            continue
-        # a drawing can hold code too
-        if kind == ".svg" and re.search(rb"(?i)<script|<foreignobject|javascript:|\son\w+\s*=|<!entity", data):
-            continue
-        if kind == ".md" and path not in OURS:
-            title = r.stem.strip() or "Geheimtipp"
-            data = plain(data.decode("utf-8", "replace"), title, guest)
-            if guest:
-                section = r.parent
-                slug = base = re.sub(r"\W+", " ", title.casefold()).strip()
-                n = 1
-                while (section, slug) in names:
-                    n += 1
-                    slug = f"{base} {n}"
-                names.add((section, slug))
-                r = section / (re.sub(r"[^\w ,.&–-]", " ", title).strip(" .") + (f" {n}" if n > 1 else "") + ".md")
-                guest_sections.add(section)
-            data = data.encode()
-        want[r.as_posix()] = data
-    # Keep the guest folder's page when it is empty; list a category only when it holds a tip.
-    # search_engines on the guest folder's page covers everything in it; on a category it would hide it from that page.
-    for section in guest_sections:
-        extra = "search_engines: false\nchildren_depth: all\n" if section == P(GUESTS) else ""
-        want[(section / "index.md").as_posix()] = f"---\ntitle: {section.name}\nnav: false\n{extra}---\n".encode()
-    # each page keeps the id moss gave it when it was first published, so its address history holds
-    for path, data in want.items():
-        if path in uids and data.startswith(b"---\n") and b"\nuid:" not in data.split(b"\n---", 1)[0]:
-            end = data.index(b"\n---", 3) + 1  # where moss itself writes it
-            want[path] = data[:end] + f"uid: {uids[path]}\n".encode() + data[end:]
-    return want
+    # moss takes only pages from a guest folder
+    return kind == ".md" or (kind in PICTURES and r.parts[0] != GUESTS)
 
 
 def load_state():
@@ -195,16 +100,28 @@ def load_state():
     return json.loads(body) if status == 200 else {}
 
 
-def save_state(state, remembered=None):
+def save_state(state):
     for part in ("Veröffentlichung", STATE):
         dav("MKCOL", part)
-    if remembered is not None:
-        for name, data in (("moss.tar.gz", remembered), ("state.json", json.dumps(state).encode())):
-            status, _ = dav("PUT", f"{STATE}/{name}", data)
-            if status not in (200, 201, 204):
-                sys.exit(f"::error::Saving {name} failed: HTTP {status}")
-    elif dav("PUT", f"{STATE}/state.json", json.dumps(state).encode())[0] not in (200, 201, 204):
+    if dav("PUT", f"{STATE}/state.json", json.dumps(state).encode())[0] not in (200, 201, 204):
         sys.exit("::error::Saving state.json failed")
+
+
+def remember(out, src):
+    """Write back to the folder's .moss what moss changed there, so the next run's mirror starts from it."""
+    now = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.joinpath(".moss").rglob("*")
+           if p.is_file() and p.relative_to(out).as_posix().startswith(REMEMBERED)}
+    for path, data in sorted(now.items()):
+        if src.get(path) == data:
+            continue
+        parent = P(path).parent
+        for depth in range(1, len(parent.parts) + 1):
+            dav("MKCOL", f"{FOLDER}/{P(*parent.parts[:depth])}")
+        if dav("PUT", f"{FOLDER}/{path}", data)[0] not in (200, 201, 204):
+            sys.exit(f"::error::Saving {path} failed")
+    for path in sorted(set(src) - set(now)):
+        if path.startswith(REMEMBERED):
+            dav("DELETE", f"{FOLDER}/{path}")
 
 
 def summary(text):
@@ -228,9 +145,8 @@ def hold(state, mark, why, retry=False):
 
 entries = listing()
 files = {k: v for k, v in entries.items() if k and not v[1] and read_it(P(k))}
-guests_there = entries.get(GUESTS, (None, False))[1]
-mark = hashlib.sha256(pathlib.Path(__file__).read_bytes() + bytes([guests_there]) + b"".join(
-    k.encode() + b"\0" + v[2].encode() + b"\0" for k, v in sorted(files.items()))).hexdigest()
+mark = hashlib.sha256(pathlib.Path(__file__).read_bytes() + b"".join(
+    k.encode() + b"\0" + v[2].encode() + b"\0" for k, v in sorted(files.items()) if not k.startswith(REMEMBERED))).hexdigest()
 state = load_state()
 age = time.time() - entries[""][3]
 if mark == state.get("published"):
@@ -256,35 +172,35 @@ for path, (stored, _, _, _) in files.items():
 
 work = pathlib.Path(tempfile.mkdtemp())
 out = work / NAME
-status, remembered = dav("GET", STATE + "/moss.tar.gz")
-uids = {}
-if status == 200:
-    with tarfile.open(fileobj=io.BytesIO(remembered)) as t:
-        t.extractall(out, filter="data")
-    uids = json.loads((out / "uids.json").read_text()) if (out / "uids.json").exists() else {}
-want = pages(src, uids)
+for path, data in src.items():
+    (out / path).parent.mkdir(parents=True, exist_ok=True)
+    (out / path).write_bytes(data)
+# Until a site's first publish in place, what moss remembers is still in the private state folder.
+if not any(k.startswith(REMEMBERED) for k in src):
+    status, remembered = dav("GET", STATE + "/moss.tar.gz")
+    if status == 200:
+        with tarfile.open(fileobj=io.BytesIO(remembered)) as t:
+            t.extractall(out, members=[m for m in t if m.name.startswith(tuple(r.rstrip("/") for r in REMEMBERED))],
+                         filter="data")
 
-own = [k for k in want if k.endswith(".md") and not k.startswith((GUESTS + "/", ".moss/"))]
-if f"{NAME}.md" not in want or not guests_there:
-    hold(state, mark, "the home page or the guest folder is missing")
+own = [k for k in src if k.endswith(".md") and not k.startswith((GUESTS + "/", ".moss/"))]
+if f"{NAME}.md" not in src:
+    hold(state, mark, "the home page is missing")
 if len(own) < state.get("own", 0) - 3 and "--gone-on-purpose" not in flags:
     hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
                       "if that was meant, run the workflow by hand with 'gone on purpose'")
 
-for path, data in want.items():
-    (out / path).parent.mkdir(parents=True, exist_ok=True)
-    (out / path).write_bytes(data)
-identity = out / ".moss/identity"
-identity.mkdir(parents=True, exist_ok=True)
+identity = work / "identity"
+identity.mkdir()
 (identity / "public.json").write_text(os.environ["MOSS_PUBLIC_JSON"])
 (identity / "secret-key").write_text(os.environ["MOSS_SECRET_KEY"])
 (identity / "secret-key").chmod(0o600)
-subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
 deploy = MOSS + ["deploy", str(out), f"--site-id={SITE}"]
 # an edit undone in Nextcloud looks like an outdated copy to moss; this copy was read a moment ago
 deploy += ["--dry-run"] if "--dry-run" in flags else ["--accept-stale-content"]
-run = subprocess.run(deploy, capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+run = subprocess.run(deploy, capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
+                     env={**os.environ, "MOSS_IDENTITY_DIR": str(identity)})
 report = run.stdout + run.stderr
 say(report)
 if "--dry-run" in flags:
@@ -292,23 +208,10 @@ if "--dry-run" in flags:
 if run.returncode:
     hold(state, mark, "moss refused: " + report.strip()[-400:], retry=True)
 
-# moss writes an id into each page it publishes for the first time; keep them for the next run's fresh copy
-for path in want:
-    if path.endswith(".md") and not path.startswith(".moss/"):
-        text = (out / path).read_text(errors="replace")
-        found = re.search(r'(?m)^uid:\s*"?([0-9a-f]+)"?\s*$', text.split("\n---", 1)[0] if text.startswith("---") else "")
-        if found:
-            uids[path] = found[1]
-(out / "uids.json").write_text(json.dumps(uids, ensure_ascii=False, indent=0))
-buf = io.BytesIO()
-with tarfile.open(fileobj=buf, mode="w:gz") as t:
-    t.add(out / "uids.json", "uids.json")
-    for part in REMEMBERED:
-        if (out / part).exists():
-            t.add(out / part, part)
+remember(out, src)
 state.update(published=mark, published_at=time.time(), own=len(own), held=None, why=None, retry=False)
-save_state(state, buf.getvalue())
-guests = sum(k.startswith(GUESTS + "/") and not k.endswith("/index.md") for k in want)
+save_state(state)
+guests = sum(k.startswith(GUESTS + "/") for k in src)
 line = next((l for l in report.splitlines() if l.startswith("Published ")), "Published.")
 summary(f"{line}\n\n{len(own)} pages of the site's own, {guests} from visitors.")
 say(f"{len(own)} pages of the site's own, {guests} from visitors.")
