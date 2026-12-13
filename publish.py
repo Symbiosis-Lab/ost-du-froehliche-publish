@@ -1,11 +1,11 @@
-"""Publish the gift guide "Ost, du Fröhliche!" from its shared Nextcloud folder, once nobody has changed it for two minutes.
+"""Publish a moss site from its shared Nextcloud folder, once nobody has changed it for two minutes.
 
 GitHub runs this every few minutes. The folder is read over WebDAV; nothing runs on the Nextcloud server.
-Whatever a stranger wrote stays text and links wherever it is copied to; only the pages in OURS go out as they are.
+Whatever a stranger wrote stays text and links wherever it is copied to; only a site's own pages go out as they are.
 The publishing key comes from a secret and never enters the folder. What moss must remember between runs
 (its record of the last publish, the ids it gave new pages) is kept in a Nextcloud folder shared with nobody.
 
-usage: python3 -I publish.py live|test [--now] [--gone-on-purpose] [--dry-run]
+usage: python3 -I publish.py live|test|fokus-lsa [--now] [--gone-on-purpose] [--dry-run]
 --now skips the wait, --gone-on-purpose publishes although many of the site's own pages are gone,
 --dry-run asks moss what would change and saves nothing.
 Environment: NC_URL, NC_USER, NC_PASSWORD; to publish also MOSS_PUBLIC_JSON and MOSS_SECRET_KEY.
@@ -15,25 +15,40 @@ import unicodedata, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath as P
 
-NAME = "Ost, du Fröhliche"
-which = sys.argv[1] if len(sys.argv) > 1 else ""
-if which not in ("live", "test"):
-    sys.exit(__doc__)
-SITE, FOLDER = {"live": ("ost-du-froehliche", NAME), "test": ("ost-du-froehliche-staging", NAME + " (Test)")}[which]
-STATE = f"Veröffentlichung/{SITE}"
-GUESTS = "Geheimtipps"
-GUEST_CATEGORIES = {
-    "Bücher & Gedanken", "Merch, Spiele & Haltung", "Musik & gute Laune",
-    "Selbermachen & kreativ werden", "Spenden statt Geschenke",
-    "Von hier – lokal & regional", "Zeit & Erlebnisse", "Nicht sicher",
+ALL = None
+OST = "Ost, du Fröhliche"
+OST_ROW = dict(
+    name=OST, home=f"{OST}.md",
+    # pages that go out as they are; every other page is a stranger's
+    ours={f"{OST}.md", "Ideen & Links eintragen.md", "footer.md"},
+    # where anyone with the link may add a page, and the sections they may add it to
+    guests="Geheimtipps",
+    guest_categories={
+        "Bücher & Gedanken", "Merch, Spiele & Haltung", "Musik & gute Laune",
+        "Selbermachen & kreativ werden", "Spenden statt Geschenke",
+        "Von hier – lokal & regional", "Zeit & Erlebnisse", "Nicht sicher",
+    },
+)
+SITES = {
+    "live": dict(OST_ROW, site="ost-du-froehliche", folder=OST),
+    "test": dict(OST_ROW, site="ost-du-froehliche-staging", folder=OST + " (Test)"),
+    # only Grit and we can write this folder, so all of it is the site's own; a run holds if a write link appears
+    "fokus-lsa": dict(site="fokus-lsa", folder="Fokus Sachsen-Anhalt", name="Fokus Sachsen-Anhalt", home="index.md",
+                      ours=ALL, guests=None, guest_categories=set()),
 }
-OURS = {f"{NAME}.md", "Ideen & Links eintragen.md", "footer.md"}
+which = sys.argv[1] if len(sys.argv) > 1 else ""
+if which not in SITES:
+    sys.exit(__doc__)
+row = SITES[which]
+SITE, FOLDER, NAME, HOME, OURS, GUESTS, GUEST_CATEGORIES = (
+    row[k] for k in ("site", "folder", "name", "home", "ours", "guests", "guest_categories"))
+STATE = f"Veröffentlichung/{SITE}"
 PICTURES = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 THEME = (".moss/config.toml", ".moss/redirects.json", ".moss/templates/", ".moss/theme/")
 REMEMBERED = (".moss/state.toml", ".moss/deploy", ".moss/data")
 QUIET = 120
 RETRY = 600
-MOSS = ["npx", "-y", "@symbiosis-lab/moss@0.15.30"]
+MOSS = ["npx", "-y", "@symbiosis-lab/moss@0.15.32"]
 flags = set(sys.argv[2:])
 
 URL = os.environ["NC_URL"].rstrip("/")
@@ -94,7 +109,7 @@ def read_it(r):
     if any(x.startswith((".", "Icon")) for x in r.parts) or "(conflicted copy" in r.name:
         return False
     kind = r.suffix.lower()
-    if r.parts[0] == GUESTS:
+    if GUESTS and r.parts[0] == GUESTS:
         known_section = len(r.parts) == 2 or (len(r.parts) == 3 and r.parts[1] in GUEST_CATEGORIES)
         return known_section and kind == ".md" and r.stem.strip().casefold() != "index"
     return kind == ".md" or kind in PICTURES
@@ -152,17 +167,18 @@ def plain(raw, title, guest):
 def pages(files, uids):
     """What the publishing folder holds, {path: bytes}, from the shared folder's files {path: bytes}."""
     want, names = {}, set()
-    guest_sections = {P(GUESTS)}
+    guest_sections = {P(GUESTS)} if GUESTS else set()
     for path, data in sorted(files.items()):
         r = P(path)
-        kind, guest = r.suffix.lower(), r.parts[0] == GUESTS
+        kind, guest = r.suffix.lower(), bool(GUESTS) and r.parts[0] == GUESTS
         if path.startswith(THEME):
             want[path] = data
             continue
         # a drawing can hold code too
         if kind == ".svg" and re.search(rb"(?i)<script|<foreignobject|javascript:|\son\w+\s*=|<!entity", data):
+            say(f"Left out {path}: a drawing with code in it")
             continue
-        if kind == ".md" and path not in OURS:
+        if kind == ".md" and OURS is not ALL and path not in OURS:
             title = r.stem.strip() or "Geheimtipp"
             data = plain(data.decode("utf-8", "replace"), title, guest)
             if guest:
@@ -207,6 +223,27 @@ def save_state(state, remembered=None):
         sys.exit("::error::Saving state.json failed")
 
 
+def open_write_link():
+    """Why the folder cannot be trusted as the site's own, or None. Fails closed: when this account cannot
+    see the folder's shares (the share to itself among them), it cannot tell that no one else may write."""
+    url = (URL + "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json&reshares=true&path="
+           + urllib.parse.quote("/" + FOLDER))
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": AUTH, "OCS-APIRequest": "true"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            shares = json.load(r)["ocs"]["data"]
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError, KeyError) as e:
+        return f"the folder's shares could not be read ({type(e).__name__})"
+    me = os.environ["NC_USER"]
+    if not any(me in (s.get("share_with"), s.get("uid_file_owner")) for s in shares):
+        return "this account cannot see who the folder is shared with"
+    # a public link (type 3) that may do more than read
+    links = [s for s in shares if s.get("share_type") == 3 and s.get("permissions", 0) & ~1]
+    if links:
+        return f"a public link may change the folder (share {', '.join(str(s['id']) for s in links)}); make it read-only or remove it"
+    return None
+
+
 def summary(text):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
@@ -228,7 +265,7 @@ def hold(state, mark, why, retry=False):
 
 entries = listing()
 files = {k: v for k, v in entries.items() if k and not v[1] and read_it(P(k))}
-guests_there = entries.get(GUESTS, (None, False))[1]
+guests_there = bool(GUESTS) and entries.get(GUESTS, (None, False))[1]
 mark = hashlib.sha256(pathlib.Path(__file__).read_bytes() + bytes([guests_there]) + b"".join(
     k.encode() + b"\0" + v[2].encode() + b"\0" for k, v in sorted(files.items()))).hexdigest()
 state = load_state()
@@ -247,6 +284,9 @@ if (mark == state.get("held") and not flags & {"--now", "--gone-on-purpose"}
     say(f"Still not published, and nothing changed since: {state.get('why')}")
     sys.exit(0)
 
+if OURS is ALL and (why := open_write_link()):
+    hold(state, mark, why, retry=True)
+
 src = {}
 for path, (stored, _, _, _) in files.items():
     status, data = dav("GET", f"{FOLDER}/{stored}")
@@ -264,9 +304,11 @@ if status == 200:
     uids = json.loads((out / "uids.json").read_text()) if (out / "uids.json").exists() else {}
 want = pages(src, uids)
 
-own = [k for k in want if k.endswith(".md") and not k.startswith((GUESTS + "/", ".moss/"))]
-if f"{NAME}.md" not in want or not guests_there:
-    hold(state, mark, "the home page or the guest folder is missing")
+own = [k for k in want if k.endswith(".md") and not k.startswith(".moss/") and not (GUESTS and k.startswith(GUESTS + "/"))]
+if HOME not in want:
+    hold(state, mark, "the home page is missing")
+if GUESTS and not guests_there:
+    hold(state, mark, "the guest folder is missing")
 if len(own) < state.get("own", 0) - 3 and "--gone-on-purpose" not in flags:
     hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
                       "if that was meant, run the workflow by hand with 'gone on purpose'")
@@ -308,7 +350,7 @@ with tarfile.open(fileobj=buf, mode="w:gz") as t:
             t.add(out / part, part)
 state.update(published=mark, published_at=time.time(), own=len(own), held=None, why=None, retry=False)
 save_state(state, buf.getvalue())
-guests = sum(k.startswith(GUESTS + "/") and not k.endswith("/index.md") for k in want)
+guests = sum(bool(GUESTS) and k.startswith(GUESTS + "/") and not k.endswith("/index.md") for k in want)
 line = next((l for l in report.splitlines() if l.startswith("Published ")), "Published.")
 summary(f"{line}\n\n{len(own)} pages of the site's own, {guests} from visitors.")
 say(f"{len(own)} pages of the site's own, {guests} from visitors.")
