@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        site: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.site) || '["live"]') }}
+        site: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.site) || '["live", "fokus-lsa"]') }}
     concurrency:
       group: publish-${{ matrix.site }}
       cancel-in-progress: false
