@@ -73,20 +73,20 @@ class Whole(unittest.TestCase):
 
     def test_write_back_puts_with_if_match_and_new_files_only_where_nothing_is(self):
         fake = self.m.dav = Fake()
-        self.m.write_back({".moss/state.toml": b"s", ".moss/data/n.jsonl": b"n"}, {".moss/state.toml": '"e1"'})
+        self.m.write_back({".moss/state.toml": b"s", ".moss/data/n.jsonl": b"n"}, {".moss/state.toml": '"e1"'}, {})
         heads = {k: h for k, _, h in fake.puts}
         self.assertEqual(heads[".moss/state.toml"], {"If-Match": '"e1"'})
         self.assertEqual(heads[".moss/data/n.jsonl"], {"If-None-Match": "*"})
 
     def test_a_changed_file_other_than_the_record_is_left_alone(self):
         fake = self.m.dav = Fake(refuse={".moss/state.toml": [(412, None)], ".moss/data/a": [(423, None)]})
-        self.m.write_back({".moss/state.toml": b"s", ".moss/data/a": b"a"}, {".moss/state.toml": '"e"', ".moss/data/a": '"f"'})
+        self.m.write_back({".moss/state.toml": b"s", ".moss/data/a": b"a"}, {".moss/state.toml": '"e"', ".moss/data/a": '"f"'}, {})
         self.assertEqual(len(fake.puts), 2)
 
     def test_record_412_keeps_the_newer_published_at_from_the_folder(self):
         newer = (record("2026-12-14T10:00:00Z"), '"theirs"')
         fake = self.m.dav = Fake({self.rec: (record("2026-12-13T10:00:00Z"), '"old"')}, {self.rec: [(412, newer)]})
-        self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"old"'})
+        self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"old"'}, {})
         self.assertEqual(fake.files[self.rec], newer)
         self.assertEqual(len(fake.puts), 1)
 
@@ -94,7 +94,7 @@ class Whole(unittest.TestCase):
         theirs = (record("2026-12-14T08:00:00Z"), '"theirs"')
         ours = record("2026-12-14T09:00:00Z")
         fake = self.m.dav = Fake({self.rec: (b"", '"old"')}, {self.rec: [(412, theirs)]})
-        self.m.write_back({self.rec: ours}, {self.rec: '"old"'})
+        self.m.write_back({self.rec: ours}, {self.rec: '"old"'}, {})
         self.assertEqual(fake.files[self.rec][0], ours)
         self.assertEqual(fake.puts[-1][2], {"If-Match": '"theirs"'})
 
@@ -102,19 +102,31 @@ class Whole(unittest.TestCase):
         garbage = (b"not json", '"g"')
         self.m.dav = Fake({self.rec: garbage}, {self.rec: [(412, garbage)]})
         with self.assertRaises(SystemExit) as e:
-            self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"old"'})
+            self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"old"'}, {})
         self.assertIn("::error::", str(e.exception))
 
     def test_record_that_keeps_changing_fails_the_run(self):
         flip = [(412, (record("2026-12-14T08:00:00Z"), f'"t{i}"')) for i in range(6)]
         self.m.dav = Fake({self.rec: (record("2026-12-14T08:00:00Z"), '"o"')}, {self.rec: flip})
         with self.assertRaises(SystemExit):
-            self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"o"'})
+            self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"o"'}, {})
+
+    def test_a_record_that_could_not_be_put_is_owed_and_put_first_by_the_next_run(self):
+        state = {}
+        self.m.dav = Fake({self.rec: (record("2026-12-14T08:00:00Z"), '"o"')}, {self.rec: [(500, None)]})
+        self.m.save_state = lambda s, remembered=None: None
+        with self.assertRaises(SystemExit) as e:
+            self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"o"'}, state)
+        self.assertIn("::error::", str(e.exception))
+        self.assertEqual(list(state["owed"]), [self.rec])
+        self.m.pay_owed(state)
+        self.assertEqual(self.m.dav.files[self.rec][0], record("2026-12-14T09:00:00Z"))
+        self.assertNotIn("owed", state)
 
     def test_a_failed_write_is_red(self):
         self.m.dav = lambda *a, **k: (507, b"")
         with self.assertRaises(SystemExit):
-            self.m.write_back({".moss/state.toml": b"s"}, {})
+            self.m.write_back({".moss/state.toml": b"s"}, {}, {})
 
     def test_seed_takes_only_the_record_state_and_data_never_a_page_or_uids(self):
         buf = io.BytesIO()

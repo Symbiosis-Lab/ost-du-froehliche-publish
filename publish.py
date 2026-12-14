@@ -185,8 +185,11 @@ def settle_record(path, ours):
     sys.exit(f"::error::The publish record {path} kept changing in the folder and was not saved")
 
 
-def write_back(changes, etags):
-    """Put what moss wrote back into her folder; a file she or another computer changed meanwhile stays as it is."""
+def write_back(changes, etags, state):
+    """Put what moss wrote back into her folder; a file she or another computer changed meanwhile stays as it is.
+    A record that could not be put is kept in the run's own memory and put by the next run: the site is already
+    live, and a folder whose record is behind it would leave every computer refused by the stale-copy guard."""
+    owed = {}
     for path, data in changes.items():
         status = put_back(path, data, etags.get(path))
         if status in (200, 201, 204):
@@ -195,8 +198,22 @@ def write_back(changes, etags):
             settle_record(path, data)
         elif status in (412, 423):
             say(f"Left {path} alone: it changed or is locked in the folder; the next run reads it.")
+        elif path.startswith(RECORDS):
+            owed[path] = base64.b64encode(data).decode()
         else:
             sys.exit(f"::error::Writing {path} back failed: HTTP {status}")
+    if owed:
+        state["owed"] = owed
+        save_state(state)
+        sys.exit(f"::error::The publish record could not be written back ({', '.join(owed)}); the next run writes it first")
+
+
+def pay_owed(state):
+    """Put the records an earlier run published but could not write back, before anything is read from the folder."""
+    for path, data in sorted(state.get("owed", {}).items()):
+        settle_record(path, base64.b64decode(data))
+    if state.pop("owed", None):
+        save_state(state)
 
 
 def seed_files(remembered):
@@ -369,6 +386,9 @@ def hold(state, mark, why, retry=False):
 
 
 def main():
+    state = load_state()
+    if WHOLE and "--dry-run" not in flags:
+        pay_owed(state)
     entries = listing()
     files = {k: v for k, v in entries.items() if k and not v[1] and (copied(k) if WHOLE else read_it(P(k)))}
     guests_there = bool(GUESTS) and entries.get(GUESTS, (None, False))[1]
@@ -382,7 +402,6 @@ def main():
                 say(f"{path}: HTTP {put_back(path, data, None)}")
         sys.exit(0)
     mark = fingerprint(files, guests_there)
-    state = load_state()
     age = time.time() - entries[""][3]
     if mark == state.get("published"):
         if entries[""][3] > state.get("published_at", 0):  # changed and changed back: the site still shows the folder
@@ -450,7 +469,7 @@ def main():
         hold(state, mark, "moss refused: " + report.strip()[-400:], retry=True)
 
     if WHOLE:
-        write_back(changed(before, snapshot(out)), {k: v[2] for k, v in entries.items()})
+        write_back(changed(before, snapshot(out)), {k: v[2] for k, v in entries.items()}, state)
         # what was just written is not a change to publish again
         entries = listing()
         mark = fingerprint({k: v for k, v in entries.items() if k and not v[1] and copied(k)}, guests_there)
