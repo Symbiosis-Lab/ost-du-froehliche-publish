@@ -4,13 +4,16 @@ GitHub runs this every few minutes. The folder is read over WebDAV; nothing runs
 Whatever a stranger wrote stays text and links wherever it is copied to; only a site's own pages go out as they are.
 The publishing key comes from a secret and never enters the folder. What moss must remember between runs
 (its record of the last publish, the ids it gave new pages) is kept in a Nextcloud folder shared with nobody.
+A site whose folder is all its own, with no guests (fokus-lsa), is different: the run is one more computer with
+the folder. It publishes an exact copy of the folder, and writes back to the folder what moss wrote in `.moss/`.
 
-usage: python3 -I publish.py live|test|fokus-lsa [--now] [--gone-on-purpose] [--dry-run]
+usage: python3 -I publish.py live|test|fokus-lsa [--now] [--gone-on-purpose] [--dry-run] [--seed]
+--seed (once, whole-folder sites) puts the remembered record into the folder's `.moss/`, never overwriting;
 --now skips the wait, --gone-on-purpose publishes although many of the site's own pages are gone,
 --dry-run asks moss what would change and saves nothing.
 Environment: NC_URL, NC_USER, NC_PASSWORD; to publish also MOSS_PUBLIC_JSON and MOSS_SECRET_KEY.
 """
-import base64, email.utils, hashlib, html, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, time
+import base64, datetime, email.utils, hashlib, html, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, time
 import unicodedata, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath as P
@@ -42,13 +45,20 @@ if which not in SITES:
 row = SITES[which]
 SITE, FOLDER, NAME, HOME, OURS, GUESTS, GUEST_CATEGORIES = (
     row[k] for k in ("site", "folder", "name", "home", "ours", "guests", "guest_categories"))
+# the whole folder is what moss reads, as on her own computer; it is not filtered and has no private memory
+WHOLE = OURS is ALL and not GUESTS
 STATE = f"Veröffentlichung/{SITE}"
 PICTURES = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 THEME = (".moss/config.toml", ".moss/redirects.json", ".moss/templates/", ".moss/theme/")
 REMEMBERED = (".moss/state.toml", ".moss/deploy", ".moss/data")
 QUIET = 120
 RETRY = 600
-MOSS = ["npx", "-y", "@symbiosis-lab/moss@0.15.32"]
+MOSS_VERSION = "0.15.32"  # the release her desktop runs
+MOSS = ["npx", "-y", f"@symbiosis-lab/moss@{MOSS_VERSION}"]
+# what moss keeps per computer (the key comes from the secret instead), and the paths it writes that go back
+LOCAL = (".moss/build.nosync/", ".moss/identity/", ".moss/keys/")
+WRITTEN_BY_MOSS = (".moss/state.toml", ".moss/redirects.json", ".moss/deploy/", ".moss/data/")
+RECORDS = ".moss/deploy/records/"
 flags = set(sys.argv[2:])
 
 URL = os.environ["NC_URL"].rstrip("/")
@@ -113,6 +123,99 @@ def read_it(r):
         known_section = len(r.parts) == 2 or (len(r.parts) == 3 and r.parts[1] in GUEST_CATEGORIES)
         return known_section and kind == ".md" and r.stem.strip().casefold() != "index"
     return kind == ".md" or kind in PICTURES
+
+
+def copied(path):
+    """Whether the whole-folder copy holds this file: everything moss reads on her computer."""
+    return not path.startswith(LOCAL) and P(path).name != "Icon\r"
+
+
+def written_by_moss(path):
+    return path.startswith(WRITTEN_BY_MOSS) and not path.endswith(".md")
+
+
+def snapshot(out):
+    """{path: bytes} of what moss writes below `.moss/` in the copy."""
+    found = {}
+    for f in (out / ".moss").rglob("*"):
+        rel = f.relative_to(out).as_posix()
+        if f.is_file() and written_by_moss(rel):
+            found[rel] = f.read_bytes()
+    return found
+
+
+def changed(before, after):
+    return {k: v for k, v in sorted(after.items()) if before.get(k) != v}
+
+
+def instant(record):
+    return datetime.datetime.fromisoformat(json.loads(record)["published_at"].replace("Z", "+00:00"))
+
+
+def etag_of(path):
+    status, body = dav("PROPFIND", f"{FOLDER}/{path}", PROPFIND, {"Depth": "0", "Content-Type": "application/xml"})
+    if status != 207:
+        return None
+    return ET.fromstring(body).findtext(".//{DAV:}getetag") or None
+
+
+def put_back(path, data, etag):
+    """PUT into the folder only over the version that was read (If-Match), or only where nothing is."""
+    if etag is None:
+        for i in range(1, len(P(path).parts)):
+            dav("MKCOL", f"{FOLDER}/{P(*P(path).parts[:i])}")
+    headers = {"If-Match": etag} if etag else {"If-None-Match": "*"}
+    return dav("PUT", f"{FOLDER}/{path}", data, headers)[0]
+
+
+def settle_record(path, ours):
+    """The publish record changed in the folder meanwhile: the newer `published_at` stays, or the run fails.
+    A lost record would leave the other computers refused by the stale-copy guard."""
+    for _ in range(3):
+        etag = etag_of(path)
+        status, theirs = dav("GET", f"{FOLDER}/{path}") if etag else (404, b"")
+        try:
+            if status == 200 and instant(theirs) >= instant(ours):
+                say(f"Kept the newer {path} that is in the folder.")
+                return
+        except (ValueError, KeyError, TypeError):
+            sys.exit(f"::error::{path} in the folder cannot be read as a publish record; the publish record was not saved")
+        if put_back(path, ours, etag if status == 200 else None) in (200, 201, 204):
+            return
+    sys.exit(f"::error::The publish record {path} kept changing in the folder and was not saved")
+
+
+def write_back(changes, etags):
+    """Put what moss wrote back into her folder; a file she or another computer changed meanwhile stays as it is."""
+    for path, data in changes.items():
+        status = put_back(path, data, etags.get(path))
+        if status in (200, 201, 204):
+            say(f"Wrote {path} back to the folder.")
+        elif status == 412 and path.startswith(RECORDS):
+            settle_record(path, data)
+        elif status in (412, 423):
+            say(f"Left {path} alone: it changed or is locked in the folder; the next run reads it.")
+        else:
+            sys.exit(f"::error::Writing {path} back failed: HTTP {status}")
+
+
+def seed_files(remembered):
+    """The `.moss/` files a remembered tarball holds that belong in the folder."""
+    with tarfile.open(fileobj=io.BytesIO(remembered)) as t:
+        return {m.name: t.extractfile(m).read() for m in t.getmembers() if m.isfile() and written_by_moss(m.name)}
+
+
+def deploy_args(out, dry_run):
+    args = MOSS + ["deploy", str(out), f"--site-id={SITE}"]
+    if dry_run:
+        return args + ["--dry-run"]
+    # a whole-folder copy was read a moment ago and carries the folder's record, so moss's stale-copy guard stays on
+    return args if WHOLE else args + ["--accept-stale-content"]
+
+
+def fingerprint(files, guests_there):
+    return hashlib.sha256(pathlib.Path(__file__).read_bytes() + bytes([guests_there]) + b"".join(
+        k.encode() + b"\0" + v[2].encode() + b"\0" for k, v in sorted(files.items()))).hexdigest()
 
 
 LINK = re.compile(r"<(?P<auto>https?://[^\s<>]+)>"
@@ -212,6 +315,8 @@ def load_state():
 
 
 def save_state(state, remembered=None):
+    if "--dry-run" in flags:
+        return
     for part in ("Veröffentlichung", STATE):
         dav("MKCOL", part)
     if remembered is not None:
@@ -263,94 +368,116 @@ def hold(state, mark, why, retry=False):
     sys.exit(0)
 
 
-entries = listing()
-files = {k: v for k, v in entries.items() if k and not v[1] and read_it(P(k))}
-guests_there = bool(GUESTS) and entries.get(GUESTS, (None, False))[1]
-mark = hashlib.sha256(pathlib.Path(__file__).read_bytes() + bytes([guests_there]) + b"".join(
-    k.encode() + b"\0" + v[2].encode() + b"\0" for k, v in sorted(files.items()))).hexdigest()
-state = load_state()
-age = time.time() - entries[""][3]
-if mark == state.get("published"):
-    if entries[""][3] > state.get("published_at", 0):  # changed and changed back: the site still shows the folder
-        state["published_at"] = time.time()
-        save_state(state)
-    say("Nothing new since the last publish.")
-    sys.exit(0)
-if "--now" not in flags and age < QUIET:
-    say(f"The folder changed {int(age)} s ago; it is published once it has been quiet for {QUIET} s.")
-    sys.exit(0)
-if (mark == state.get("held") and not flags & {"--now", "--gone-on-purpose"}
-        and not (state.get("retry") and time.time() - state.get("held_at", 0) > RETRY)):
-    say(f"Still not published, and nothing changed since: {state.get('why')}")
-    sys.exit(0)
+def main():
+    entries = listing()
+    files = {k: v for k, v in entries.items() if k and not v[1] and (copied(k) if WHOLE else read_it(P(k)))}
+    guests_there = bool(GUESTS) and entries.get(GUESTS, (None, False))[1]
+    if "--seed" in flags and not WHOLE:
+        sys.exit("--seed is for a site whose folder is all its own")
+    if "--seed" in flags:
+        for path, data in seed_files(dav("GET", STATE + "/moss.tar.gz")[1]).items():
+            if "--dry-run" in flags or path in entries:
+                say(f"{'Would put' if path not in entries else 'Already in the folder:'} {path}")
+            else:
+                say(f"{path}: HTTP {put_back(path, data, None)}")
+        sys.exit(0)
+    mark = fingerprint(files, guests_there)
+    state = load_state()
+    age = time.time() - entries[""][3]
+    if mark == state.get("published"):
+        if entries[""][3] > state.get("published_at", 0):  # changed and changed back: the site still shows the folder
+            state["published_at"] = time.time()
+            save_state(state)
+        say("Nothing new since the last publish.")
+        sys.exit(0)
+    if "--now" not in flags and age < QUIET:
+        say(f"The folder changed {int(age)} s ago; it is published once it has been quiet for {QUIET} s.")
+        sys.exit(0)
+    if (mark == state.get("held") and not flags & {"--now", "--gone-on-purpose"}
+            and not (state.get("retry") and time.time() - state.get("held_at", 0) > RETRY)):
+        say(f"Still not published, and nothing changed since: {state.get('why')}")
+        sys.exit(0)
 
-if OURS is ALL and (why := open_write_link()):
-    hold(state, mark, why, retry=True)
+    if OURS is ALL and (why := open_write_link()):
+        hold(state, mark, why, retry=True)
 
-src = {}
-for path, (stored, _, _, _) in files.items():
-    status, data = dav("GET", f"{FOLDER}/{stored}")
-    if status != 200:
-        sys.exit(f"::error::Reading {path} failed: HTTP {status}")
-    src[path] = data
+    src = {}
+    for path, (stored, _, _, _) in files.items():
+        status, data = dav("GET", f"{FOLDER}/{stored}")
+        if status != 200:
+            sys.exit(f"::error::Reading {path} failed: HTTP {status}")
+        src[path] = data
 
-work = pathlib.Path(tempfile.mkdtemp())
-out = work / NAME
-status, remembered = dav("GET", STATE + "/moss.tar.gz")
-uids = {}
-if status == 200:
-    with tarfile.open(fileobj=io.BytesIO(remembered)) as t:
-        t.extractall(out, filter="data")
-    uids = json.loads((out / "uids.json").read_text()) if (out / "uids.json").exists() else {}
-want = pages(src, uids)
+    work = pathlib.Path(tempfile.mkdtemp())
+    out = work / NAME
+    uids = {}
+    if WHOLE:
+        want = src
+    else:
+        status, remembered = dav("GET", STATE + "/moss.tar.gz")
+        if status == 200:
+            with tarfile.open(fileobj=io.BytesIO(remembered)) as t:
+                t.extractall(out, filter="data")
+            uids = json.loads((out / "uids.json").read_text()) if (out / "uids.json").exists() else {}
+        want = pages(src, uids)
 
-own = [k for k in want if k.endswith(".md") and not k.startswith(".moss/") and not (GUESTS and k.startswith(GUESTS + "/"))]
-if HOME not in want:
-    hold(state, mark, "the home page is missing")
-if GUESTS and not guests_there:
-    hold(state, mark, "the guest folder is missing")
-if len(own) < state.get("own", 0) - 3 and "--gone-on-purpose" not in flags:
-    hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
-                      "if that was meant, run the workflow by hand with 'gone on purpose'")
+    own = [k for k in want if k.endswith(".md") and not k.startswith(".moss/") and not (GUESTS and k.startswith(GUESTS + "/"))]
+    if HOME not in want:
+        hold(state, mark, "the home page is missing")
+    if GUESTS and not guests_there:
+        hold(state, mark, "the guest folder is missing")
+    if len(own) < state.get("own", 0) - 3 and "--gone-on-purpose" not in flags:
+        hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
+                          "if that was meant, run the workflow by hand with 'gone on purpose'")
 
-for path, data in want.items():
-    (out / path).parent.mkdir(parents=True, exist_ok=True)
-    (out / path).write_bytes(data)
-identity = out / ".moss/identity"
-identity.mkdir(parents=True, exist_ok=True)
-(identity / "public.json").write_text(os.environ["MOSS_PUBLIC_JSON"])
-(identity / "secret-key").write_text(os.environ["MOSS_SECRET_KEY"])
-(identity / "secret-key").chmod(0o600)
-subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
+    for path, data in want.items():
+        (out / path).parent.mkdir(parents=True, exist_ok=True)
+        (out / path).write_bytes(data)
+    identity = out / ".moss/identity"
+    identity.mkdir(parents=True, exist_ok=True)
+    (identity / "public.json").write_text(os.environ["MOSS_PUBLIC_JSON"])
+    (identity / "secret-key").write_text(os.environ["MOSS_SECRET_KEY"])
+    (identity / "secret-key").chmod(0o600)
+    subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
-deploy = MOSS + ["deploy", str(out), f"--site-id={SITE}"]
-# an edit undone in Nextcloud looks like an outdated copy to moss; this copy was read a moment ago
-deploy += ["--dry-run"] if "--dry-run" in flags else ["--accept-stale-content"]
-run = subprocess.run(deploy, capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
-report = run.stdout + run.stderr
-say(report)
-if "--dry-run" in flags:
-    sys.exit(run.returncode)
-if run.returncode:
-    hold(state, mark, "moss refused: " + report.strip()[-400:], retry=True)
+    before = snapshot(out)
+    run = subprocess.run(deploy_args(out, "--dry-run" in flags), capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+    report = run.stdout + run.stderr
+    say(report)
+    if "--dry-run" in flags:
+        sys.exit(run.returncode)
+    if run.returncode:
+        hold(state, mark, "moss refused: " + report.strip()[-400:], retry=True)
 
-# moss writes an id into each page it publishes for the first time; keep them for the next run's fresh copy
-for path in want:
-    if path.endswith(".md") and not path.startswith(".moss/"):
-        text = (out / path).read_text(errors="replace")
-        found = re.search(r'(?m)^uid:\s*"?([0-9a-f]+)"?\s*$', text.split("\n---", 1)[0] if text.startswith("---") else "")
-        if found:
-            uids[path] = found[1]
-(out / "uids.json").write_text(json.dumps(uids, ensure_ascii=False, indent=0))
-buf = io.BytesIO()
-with tarfile.open(fileobj=buf, mode="w:gz") as t:
-    t.add(out / "uids.json", "uids.json")
-    for part in REMEMBERED:
-        if (out / part).exists():
-            t.add(out / part, part)
-state.update(published=mark, published_at=time.time(), own=len(own), held=None, why=None, retry=False)
-save_state(state, buf.getvalue())
-guests = sum(bool(GUESTS) and k.startswith(GUESTS + "/") and not k.endswith("/index.md") for k in want)
-line = next((l for l in report.splitlines() if l.startswith("Published ")), "Published.")
-summary(f"{line}\n\n{len(own)} pages of the site's own, {guests} from visitors.")
-say(f"{len(own)} pages of the site's own, {guests} from visitors.")
+    if WHOLE:
+        write_back(changed(before, snapshot(out)), {k: v[2] for k, v in entries.items()})
+        # what was just written is not a change to publish again
+        entries = listing()
+        mark = fingerprint({k: v for k, v in entries.items() if k and not v[1] and copied(k)}, guests_there)
+        remembered = None
+    else:
+        # moss writes an id into each page it publishes for the first time; keep them for the next run's fresh copy
+        for path in want:
+            if path.endswith(".md") and not path.startswith(".moss/"):
+                text = (out / path).read_text(errors="replace")
+                found = re.search(r'(?m)^uid:\s*"?([0-9a-f]+)"?\s*$', text.split("\n---", 1)[0] if text.startswith("---") else "")
+                if found:
+                    uids[path] = found[1]
+        (out / "uids.json").write_text(json.dumps(uids, ensure_ascii=False, indent=0))
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            t.add(out / "uids.json", "uids.json")
+            for part in REMEMBERED:
+                if (out / part).exists():
+                    t.add(out / part, part)
+        remembered = buf.getvalue()
+    state.update(published=mark, published_at=time.time(), own=len(own), held=None, why=None, retry=False)
+    save_state(state, remembered)
+    guests = sum(bool(GUESTS) and k.startswith(GUESTS + "/") and not k.endswith("/index.md") for k in want)
+    line = next((l for l in report.splitlines() if l.startswith("Published ")), "Published.")
+    summary(f"{line}\n\n{len(own)} pages of the site's own, {guests} from visitors.")
+    say(f"{len(own)} pages of the site's own, {guests} from visitors.")
+
+
+if __name__ == "__main__":
+    main()
