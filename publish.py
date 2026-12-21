@@ -40,6 +40,8 @@ SITES = {
                       ours=ALL, guests=None, guest_categories=set()),
 }
 which = sys.argv[1] if len(sys.argv) > 1 else ""
+if which == "review-inbox":
+    SITES[which] = dict(OST_ROW, site=os.environ["REVIEW_SITE"], folder="Fokus Sachsen-Anhalt (Staging)")
 if which not in SITES:
     sys.exit(__doc__)
 row = SITES[which]
@@ -86,6 +88,8 @@ def dav(method, path, data=None, headers=None):
             problem = type(e).__name__
         time.sleep(15 * (attempt + 1))
     # never the address: it is a secret
+    if which == "review-inbox":
+        sys.exit(f"Nextcloud did not answer ({problem})")
     sys.exit(f"::error::Nextcloud did not answer ({problem}) for {method} {path}")
 
 
@@ -499,4 +503,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if which == "review-inbox":
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from inbox import pull
+        count = pull(pathlib.Path(os.environ["REVIEW_VAULT"]), FOLDER, dav)
+        say(f"Verified {count} inbox deliveries")
+    else:
+        main()
