@@ -189,10 +189,12 @@ def write_back(changes, etags, state):
     """Put what moss wrote back into her folder; a file she or another computer changed meanwhile stays as it is.
     A record that could not be put is kept in the run's own memory and put by the next run: the site is already
     live, and a folder whose record is behind it would leave every computer refused by the stale-copy guard."""
+    written = set()
     owed = {}
     for path, data in changes.items():
         status = put_back(path, data, etags.get(path))
         if status in (200, 201, 204):
+            written.add(path)
             say(f"Wrote {path} back to the folder.")
         elif status == 412 and path.startswith(RECORDS):
             settle_record(path, data)
@@ -206,6 +208,7 @@ def write_back(changes, etags, state):
         state["owed"] = owed
         save_state(state)
         sys.exit(f"::error::The publish record could not be written back ({', '.join(owed)}); the next run writes it first")
+    return written
 
 
 def pay_owed(state):
@@ -385,6 +388,24 @@ def hold(state, mark, why, retry=False):
     sys.exit(0)
 
 
+def check_fokus(out):
+    build = subprocess.run(MOSS + ["build", "--no-plugins", "--json", str(out)],
+                           capture_output=True, text=True, timeout=300)
+    if build.returncode:
+        sys.exit("::error::Fokus did not build. Run moss build locally for details.")
+    check_lists(pathlib.Path(json.loads(build.stdout.splitlines()[-1])["output"]))
+
+
+def check_lists(root):
+    for language in ("", "en", "es", "fr"):
+        for tab in ("", "netzwerke"):
+            page = root / language / tab / "index.html"
+            content = page.read_text() if page.is_file() else ""
+            main = re.search(r"<main\b[^>]*>(.*?)</main>", content, re.S)
+            if not main or not re.search(r"<h2\b", main[1]) or not re.search(r'<a\b[^>]*href="https?://', main[1]):
+                sys.exit(f"::error::Missing or empty list: {page.relative_to(root)}")
+
+
 def main():
     state = load_state()
     if WHOLE and "--dry-run" not in flags:
@@ -459,6 +480,8 @@ def main():
     (identity / "secret-key").chmod(0o600)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
+    if SITE == "fokus-lsa":
+        check_fokus(out)
     before = snapshot(out)
     run = subprocess.run(deploy_args(out, "--dry-run" in flags), capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
     report = run.stdout + run.stderr
@@ -469,10 +492,12 @@ def main():
         hold(state, mark, "moss refused: " + report.strip()[-400:], retry=True)
 
     if WHOLE:
-        write_back(changed(before, snapshot(out)), {k: v[2] for k, v in entries.items()}, state)
-        # what was just written is not a change to publish again
-        entries = listing()
-        mark = fingerprint({k: v for k, v in entries.items() if k and not v[1] and copied(k)}, guests_there)
+        written = write_back(changed(before, snapshot(out)), {k: v[2] for k, v in entries.items()}, state)
+        # A concurrent edit has not been deployed. Only advance metadata we wrote ourselves.
+        if written:
+            latest = listing()
+            files.update({k: latest[k] for k in written if k in latest})
+            mark = fingerprint(files, guests_there)
         remembered = None
     else:
         # moss writes an id into each page it publishes for the first time; keep them for the next run's fresh copy

@@ -147,6 +147,40 @@ class Whole(unittest.TestCase):
     def test_moss_is_pinned_in_one_place(self):
         self.assertEqual(self.m.MOSS[-1], f"@symbiosis-lab/moss@{self.m.MOSS_VERSION}")
 
+    def test_edit_during_publish_remains_pending(self):
+        from unittest.mock import patch, Mock
+        m = self.m
+        old = {"": ("", True, "root", 0), "index.md": ("index.md", False, "v1", 0)}
+        new = {**old, "index.md": ("index.md", False, "v2", 1)}
+        m.listing = Mock(side_effect=[old, new])
+        m.load_state = dict
+        m.check_fokus = Mock()
+        m.save_state = Mock()
+        m.open_write_link = lambda: None
+        m.dav = Fake({"index.md": (b"First version", "v1")})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m.tempfile, "mkdtemp", return_value=tmp), \
+                patch.dict(os.environ, MOSS_PUBLIC_JSON="{}", MOSS_SECRET_KEY="test"), \
+                patch.object(m.subprocess, "run", return_value=Mock(returncode=0, stdout="", stderr="")):
+            m.main()
+        m.check_fokus.assert_called_once()
+        self.assertEqual(m.save_state.call_args.args[0]["published"], m.fingerprint({"index.md": old["index.md"]}, False))
+
+    def test_missing_or_empty_translated_list_stops_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for lang in ("", "en", "es", "fr"):
+                for tab in ("", "netzwerke"):
+                    page = root / lang / tab / "index.html"
+                    page.parent.mkdir(parents=True, exist_ok=True)
+                    page.write_text('<main><h2>Group</h2><a href="https://example.org">One</a></main>')
+            self.m.check_lists(root)
+            page.write_text("<main>Empty</main>")
+            with self.assertRaisesRegex(SystemExit, "fr/netzwerke"):
+                self.m.check_lists(root)
+            page.unlink()
+            with self.assertRaisesRegex(SystemExit, "fr/netzwerke"):
+                self.m.check_lists(root)
+
     def test_dry_run_saves_nothing(self):
         m = load("fokus-lsa", "--dry-run")
         m.dav = fake = Fake()
