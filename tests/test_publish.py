@@ -114,7 +114,7 @@ class Whole(unittest.TestCase):
     def test_a_record_that_could_not_be_put_is_owed_and_put_first_by_the_next_run(self):
         state = {}
         self.m.dav = Fake({self.rec: (record("2026-12-14T08:00:00Z"), '"o"')}, {self.rec: [(500, None)]})
-        self.m.save_state = lambda s, remembered=None: None
+        self.m.save_state = lambda s: None
         with self.assertRaises(SystemExit) as e:
             self.m.write_back({self.rec: record("2026-12-14T09:00:00Z")}, {self.rec: '"o"'}, state)
         self.assertIn("::error::", str(e.exception))
@@ -150,29 +150,71 @@ class Whole(unittest.TestCase):
     def test_dry_run_saves_nothing(self):
         m = load("fokus-lsa", "--dry-run")
         m.dav = fake = Fake()
-        m.save_state({"a": 1}, b"x")
+        m.save_state({"a": 1})
         self.assertEqual(fake.puts, [])
 
 
-class OstUnchanged(unittest.TestCase):
-    def test_ost_rows_stay_filtered_with_private_memory_and_accept_stale(self):
+HOSTILE = b"""---
+layout: evil
+---
+<script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1))
+:::moss-hero
+![[geheim.png]] {{ secret }}
+"""
+GUARDED = b'[build]\nplain = ["Geschenke"]\nguest = ["Geheimtipps"]\n'
+
+
+class Ost(unittest.TestCase):
+    """The gift guide, whose Geheimtipps folder anyone may write in."""
+
+    def run_main(self, config):
+        """One run over a folder with a hostile visitor page: ({path: bytes} moss was given or None, state, fake)."""
+        m = load("test", "--now")
+        given = []
+        files = {"Ost, du Fröhliche.md": b"home", ".moss/config.toml": config, "Geheimtipps/tip.md": HOSTILE,
+                 "Geheimtipps/huge.mov": b"x", ".moss/identity/secret-key": b"never read"}
+        fake = Fake({k: (v, '"e"') for k, v in files.items()})
+        m.dav = fake
+        m.open_write_link = lambda: None
+        m.listing = lambda: {"": ("", True, "", 0), "Geheimtipps": ("Geheimtipps", True, "", 0),
+                             **{k: (k, False, v[1], 0) for k, v in fake.files.items() if k != "ost-du-froehliche-staging/state.json"}}
+
+        def moss(args, **kw):
+            if "deploy" in args:
+                out = pathlib.Path(args[args.index("deploy") + 1])
+                given.append({f.relative_to(out).as_posix(): f.read_bytes() for f in out.rglob("*") if f.is_file()})
+                rec = out / ".moss/deploy/records/moss-1.json"
+                rec.parent.mkdir(parents=True)
+                rec.write_bytes(record("2026-12-23T09:00:00Z"))
+            return type("Run", (), dict(stdout="Published 1 page", stderr="", returncode=0))
+        m.subprocess = type("S", (), dict(run=staticmethod(moss), DEVNULL=None))
+        os.environ.update(MOSS_PUBLIC_JSON="{}", MOSS_SECRET_KEY="k")
+        try:
+            m.main()
+        except SystemExit as e:
+            return given, str(e), fake
+        return given, None, fake
+
+    def test_a_visitors_page_reaches_moss_as_written_and_only_pages_are_taken(self):
+        given, error, fake = self.run_main(GUARDED)
+        self.assertIsNone(error)
+        self.assertEqual(given[0]["Geheimtipps/tip.md"], HOSTILE)
+        self.assertNotIn("Geheimtipps/huge.mov", given[0])
+        self.assertIn(".moss/deploy/records/moss-1.json", fake.files)
+        self.assertEqual(fake.files["Geheimtipps/tip.md"][0], HOSTILE)
+
+    def test_nothing_is_published_while_the_config_does_not_guard_visitors_pages(self):
+        for config in (b"", b'[build]\nguest = ["Geheimtipps"]\n', b'[build]\nplain = ["Geschenke"]\n', b"not toml ["):
+            given, error, _ = self.run_main(config)
+            self.assertEqual(given, [], config)
+            self.assertIn("Not published", error)
+
+    def test_guest_rows_run_a_moss_that_knows_guest_folders(self):
         for which in ("live", "test"):
             m = load(which)
-            self.assertFalse(m.WHOLE)
+            self.assertEqual(m.MOSS_VERSION, "0.15.35")
             self.assertIn("--accept-stale-content", m.deploy_args("/o", False))
-            self.assertEqual(m.deploy_args("/o", True)[-1], "--dry-run")
-            self.assertFalse(m.read_it(m.P(".hidden/a.md")))
-            self.assertFalse(m.read_it(m.P("notes.txt")))
-
-    def test_ost_pages_still_carry_remembered_uids_and_strip_guest_pages(self):
-        m = load("live")
-        want = m.pages({"footer.md": b"---\ntitle: F\n---\nx\n"}, {"footer.md": "abcd1234"})
-        self.assertIn(b"uid: abcd1234", want["footer.md"])
-        want = m.pages({"Geheimtipps/a.md": b"<b>hi</b>"}, {})
-        self.assertNotIn(b"<b>", want["Geheimtipps/a.md"])
-
-    def test_only_a_whole_folder_row_is_whole(self):
-        self.assertTrue(load("fokus-lsa").WHOLE)
+        self.assertEqual(load("fokus-lsa").MOSS_VERSION, "0.15.32")
 
 
 if __name__ == "__main__":
