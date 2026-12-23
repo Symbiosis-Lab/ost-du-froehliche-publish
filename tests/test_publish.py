@@ -167,24 +167,26 @@ GUARDED = b'[build]\nplain = ["Geschenke"]\nguest = ["Geheimtipps"]\n'
 class Ost(unittest.TestCase):
     """The gift guide, whose Geheimtipps folder anyone may write in."""
 
-    def run_main(self, config):
+    def run_main(self, config, remembered=None):
         """One run over a folder with a hostile visitor page: ({path: bytes} moss was given or None, state, fake)."""
         m = load("test", "--now")
         given = []
         files = {"Ost, du Fröhliche.md": b"home", ".moss/config.toml": config, "Geheimtipps/tip.md": HOSTILE,
                  "Geheimtipps/huge.mov": b"x", ".moss/identity/secret-key": b"never read"}
         fake = Fake({k: (v, '"e"') for k, v in files.items()})
+        if remembered:
+            fake.files["ost-du-froehliche-staging/moss.tar.gz"] = (remembered, '"t"')
         m.dav = fake
         m.open_write_link = lambda: None
         m.listing = lambda: {"": ("", True, "", 0), "Geheimtipps": ("Geheimtipps", True, "", 0),
-                             **{k: (k, False, v[1], 0) for k, v in fake.files.items() if k != "ost-du-froehliche-staging/state.json"}}
+                             **{k: (k, False, v[1], 0) for k, v in fake.files.items() if not k.startswith("ost-du-froehliche-staging/")}}
 
         def moss(args, **kw):
             if "deploy" in args:
                 out = pathlib.Path(args[args.index("deploy") + 1])
                 given.append({f.relative_to(out).as_posix(): f.read_bytes() for f in out.rglob("*") if f.is_file()})
                 rec = out / ".moss/deploy/records/moss-1.json"
-                rec.parent.mkdir(parents=True)
+                rec.parent.mkdir(parents=True, exist_ok=True)
                 rec.write_bytes(record("2026-12-23T09:00:00Z"))
             return type("Run", (), dict(stdout="Published 1 page", stderr="", returncode=0))
         m.subprocess = type("S", (), dict(run=staticmethod(moss), DEVNULL=None))
@@ -202,6 +204,18 @@ class Ost(unittest.TestCase):
         self.assertNotIn("Geheimtipps/huge.mov", given[0])
         self.assertIn(".moss/deploy/records/moss-1.json", fake.files)
         self.assertEqual(fake.files["Geheimtipps/tip.md"][0], HOSTILE)
+
+    def test_the_first_run_moves_the_earlier_record_into_the_folder(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            for name in ["uids.json", ".moss/deploy/records/old.json"]:
+                info = tarfile.TarInfo(name); info.size = 1
+                t.addfile(info, io.BytesIO(b"x"))
+        given, error, fake = self.run_main(GUARDED, buf.getvalue())
+        self.assertIsNone(error)
+        self.assertEqual(given[0][".moss/deploy/records/old.json"], b"x")
+        self.assertEqual(fake.files[".moss/deploy/records/old.json"][0], b"x")
+        self.assertNotIn("uids.json", fake.files)
 
     def test_nothing_is_published_while_the_config_does_not_guard_visitors_pages(self):
         for config in (b"", b'[build]\nguest = ["Geheimtipps"]\n', b'[build]\nplain = ["Geschenke"]\n', b"not toml ["):

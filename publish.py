@@ -6,8 +6,7 @@ wrote in `.moss/`. The publishing key comes from a secret and never enters the f
 Where visitors may write, the folder's own `.moss/config.toml` says so, and moss publishes their pages as text and
 links; a run publishes nothing while the config does not say it.
 
-usage: python3 -I publish.py live|test|fokus-lsa [--now] [--gone-on-purpose] [--dry-run] [--seed]
---seed (once per site) puts the remembered record into the folder's `.moss/`, never overwriting;
+usage: python3 -I publish.py live|test|fokus-lsa [--now] [--gone-on-purpose] [--dry-run]
 --now skips the wait, --gone-on-purpose publishes although many of the site's own pages are gone,
 --dry-run asks moss what would change and saves nothing.
 Environment: NC_URL, NC_USER, NC_PASSWORD; to publish also MOSS_PUBLIC_JSON and MOSS_SECRET_KEY.
@@ -282,13 +281,6 @@ def main():
     entries = listing()
     files = {k: v for k, v in entries.items() if k and not v[1] and copied(k)}
     guests_there = bool(GUEST) and entries.get(GUEST, (None, False))[1]
-    if "--seed" in flags:
-        for path, data in seed_files(dav("GET", STATE + "/moss.tar.gz")[1]).items():
-            if "--dry-run" in flags or path in entries:
-                say(f"{'Would put' if path not in entries else 'Already in the folder:'} {path}")
-            else:
-                say(f"{path}: HTTP {put_back(path, data, None)}")
-        sys.exit(0)
     mark = fingerprint(files, guests_there)
     age = time.time() - entries[""][3]
     if mark == state.get("published"):
@@ -314,6 +306,14 @@ def main():
         if status != 200:
             sys.exit(f"::error::Reading {path} failed: HTTP {status}")
         src[path] = data
+    # a site published before from a cleaned copy has its publish record in the private state folder: it moves here
+    moved = {}
+    if not any(k.startswith(RECORDS) for k in src):
+        status, remembered = dav("GET", STATE + "/moss.tar.gz")
+        if status == 200:
+            moved = {k: v for k, v in seed_files(remembered).items() if k not in src}
+        elif status != 404:
+            sys.exit(f"::error::Reading the earlier publish record failed: HTTP {status}")
 
     work = pathlib.Path(tempfile.mkdtemp())
     out = work / NAME
@@ -328,7 +328,7 @@ def main():
         hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
                           "if that was meant, run the workflow by hand with 'gone on purpose'")
 
-    for path, data in src.items():
+    for path, data in (src | moved).items():
         (out / path).parent.mkdir(parents=True, exist_ok=True)
         (out / path).write_bytes(data)
     identity = out / ".moss/identity"
@@ -338,7 +338,7 @@ def main():
     (identity / "secret-key").chmod(0o600)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
-    before = snapshot(out)
+    before = {k: v for k, v in snapshot(out).items() if k not in moved}
     run = subprocess.run(deploy_args(out, "--dry-run" in flags), capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
     report = run.stdout + run.stderr
     say(report)
