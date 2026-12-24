@@ -96,6 +96,11 @@ class Inbox(unittest.TestCase):
         self.assertNotIn(".moss/data/forms/delivered/7", self.folder.files)
         self.assertNotIn(".moss/data/forms/-.csv", self.folder.files)
 
+    def test_an_entry_with_no_body_is_delivered(self):
+        self.pulled = {"Eingang/a.md": b'---\norganisation: "A"\nentry: 7\n---\n'}
+        self.assertEqual(self.run_unchanged(), 0)
+        self.assertEqual(self.delivered(), ["Eingang/a.md"])
+
     def test_a_stray_page_is_skipped_and_the_rest_is_delivered(self):
         self.pulled = {"Eingang/a.md": b"just a note", "Eingang/b.md": ENTRY}
         self.assertEqual(self.run_unchanged(), 0)

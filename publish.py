@@ -305,14 +305,14 @@ def receive(out, inboxes, entries):
             if unicodedata.normalize("NFC", rel) in entries:  # it came from the folder
                 continue
             data = page.read_bytes()
-            head, _, rest = data.partition(b"\n---\n")
-            entry = re.search(rb"(?m)^entry: ([0-9]+)$", head)
+            front, _ = split_front(data.decode(errors="replace"))
+            entry = re.search(r"(?m)^entry: ([0-9]+)$", front or "")
             if page.is_symlink():
                 return f"{rel} is a link; nothing more was delivered."
-            if not data.startswith(b"---\n") or not rest or not entry:
+            if not entry:  # a form entry may be frontmatter only
                 say(f"Left {rel} alone: it is not a form entry.")
                 continue
-            receipt = out / RECEIPTS / entry[1].decode()
+            receipt = out / RECEIPTS / entry[1]
             if receipt.exists():
                 continue
             status = dav("PUT", f"{FOLDER}/{rel}", data, {"If-None-Match": "*"})[0]
