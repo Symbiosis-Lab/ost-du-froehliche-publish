@@ -38,7 +38,7 @@ OST_ROW = dict(
 SITES = {
     "live": dict(OST_ROW, site="ost-du-froehliche", folder=OST),
     "test": dict(OST_ROW, site="ost-du-froehliche-staging", folder=OST + " (Test)"),
-    # only Grit and we can write this folder, so all of it is the site's own; a run holds if a write link appears
+    # everyone the folder is shared with is trusted, so all of it is the site's own; a run holds on a public write link
     "fokus-lsa": dict(site="fokus-lsa", moss="0.15.35", folder="Fokus Sachsen-Anhalt", name="Fokus Sachsen-Anhalt", home="index.md",
                       ours=ALL, guests=None, guest_categories=set()),
     # the review copy: its form entries are delivered into the folder's inbox on every run
