@@ -171,10 +171,12 @@ class Whole(unittest.TestCase):
         moved = "en/Spenden/Group/2026-12-22-form-4507.md"
         entry = ('---\nart: "new"\norganisation: "Club <b>[x]</b>"\nquelle: "https://example.org/"\n'
                  'spendenlink: "javascript:alert(1)"\niban: "DE00 TEST"\npseudonym: "INTERN4507"\nentry: 2\n---\n').encode()
-        listed = {"": ("", True, "root", 0), "index.md": ("index.md", False, "i", 0), moved: (moved, False, "s", 0)}
+        inbox, config = "Eingang/Spenden/x.md", b'[forms.melden]\ninbox = "Eingang"\n'
+        listed = {"": ("", True, "root", 0), **{k: (k, False, k, 0) for k in ("index.md", moved, inbox, ".moss/config.toml")}}
         m.listing = Mock(side_effect=[listed, listed])
         m.load_state, m.save_state, m.open_write_link = dict, Mock(), lambda: None
-        m.dav = Fake({"index.md": (b"Home", "i"), moved: (entry, "s")})
+        m.receive = Mock(return_value=None)
+        m.dav = Fake({"index.md": (b"Home", "i"), moved: (entry, "s"), inbox: (entry, "e"), ".moss/config.toml": (config, "c")})
         built = {}
         def moss(args, **kw):
             if "deploy" in args:
@@ -186,12 +188,34 @@ class Whole(unittest.TestCase):
                 patch.object(m.subprocess, "run", side_effect=moss):
             m.main()
         page = built.pop("en/Spenden/Group/form-4507.md")
+        # moss leaves the inbox out of the site (`[forms] inbox`); the copy keeps it exactly as filed
+        self.assertEqual(built.pop(inbox), entry.decode())
         self.assertEqual(set(built), {"index.md"})
         self.assertIn("### [Club &lt;b&gt;&#91;x&#93;&lt;/b&gt;](<https://example.org/>)", page)
         self.assertIn("order: 1002", page)
         self.assertIn("IBAN: DE00 TEST", page)
         self.assertNotIn("javascript", page)
         self.assertNotIn("INTERN4507", page)
+
+    def test_visitor_text_in_a_record_stays_text(self):
+        m = load("fokus-review")
+        entry = ('---\norganisation: "A\\n### Big [x](javascript:alert(1))"\nquelle: "ftp://example.org/"\n'
+                 'spendenlink: "data:text/html,hi"\nbeschreibung: "<script>x</script>"\nentry: 1\n---\n').encode()
+        page = m.as_records({"Spenden/G/a.md": entry}, ())["Spenden/G/a.md"].decode()
+        self.assertEqual(page.count("\n###"), 1)
+        self.assertIn("### A ### Big &#91;x&#93;(javascript:alert(1))\n", page)
+        for gone in ("ftp:", "data:", "<script>", "](<"):
+            self.assertNotIn(gone, page)
+        self.assertIn('title: "A ### Big [x](javascript:alert(1))"', page)
+        numeric = m.as_records({"Spenden/G/b.md": b"---\norganisation: 42\n---\n"}, ())["Spenden/G/b.md"]
+        self.assertIn(b'title: "42"', numeric)
+
+    def test_an_inbox_entry_is_never_made_a_record_even_in_a_category_named_like_it(self):
+        m = load("fokus-review")
+        entry = b'---\norganisation: "A"\nentry: 1\n---\n'
+        want = {"Eingang/a.md": entry, "Eingang/Zur\u00fcckgestellt/b.md": entry, "Spenden/c.md": entry}
+        self.assertEqual(m.as_records(want, ("Eingang", "Eingang/Zur\u00fcckgestellt", "Spenden")), want)
+        self.assertNotEqual(m.as_records(want, ("Eingang",))["Spenden/c.md"], entry)
 
     def test_missing_or_empty_translated_list_stops_publication(self):
         with tempfile.TemporaryDirectory() as tmp:

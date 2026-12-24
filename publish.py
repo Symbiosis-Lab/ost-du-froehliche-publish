@@ -351,14 +351,19 @@ def inert(text):
     return text.replace(":::", "&#58;&#58;&#58;").replace("!&#91;", "&#33;&#91;")
 
 
+def split_front(raw):
+    """(frontmatter text or None, body) of a page."""
+    raw = raw.lstrip("﻿")
+    top = re.match(r"---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", raw, flags=re.S)
+    return (top[1], raw[top.end():]) if top else (None, raw)
+
+
 def plain(raw, title, guest):
     """A page as its name, its text and its links. A gift keeps its SETTINGS, a guest's page has none.
     Where no address is set, the only link is where the card leads."""
-    raw = raw[:20000].lstrip("﻿")
-    top = re.match(r"---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", raw, flags=re.S)
-    raw = raw[top.end():] if top else raw
+    front, raw = split_front(raw[:20000])
     keep = {"title": title}
-    for line in top[1].splitlines() if top and not guest else ():
+    for line in front.splitlines() if front is not None and not guest else ():
         k, _, v = line.partition(":")
         v = v.strip()
         if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'":
@@ -384,75 +389,83 @@ def plain(raw, title, guest):
     return f"---\n{head}\n---\n\n{body}\n"
 
 
-# A moss stream draws a page's body, and a form entry is frontmatter only, so until moss draws declared fields
-# a submission a curator moved into a list folder is given a body shaped like the hand-written records.
-# Only the fields named here reach the page; whatever else the entry holds stays in the folder.
+# A stream draws only a page's body and a form entry has none: until moss draws declared fields,
+# the published copy of a moved entry gets a body like the hand-written records, from these fields only.
 RECORD_DIRS = ("Spenden", "Netzwerk")
 RECORD_WORDS = {
-    "": ("Spendeninformationen", "Kampagne", "Projekte", "Spenden werden benötigt für",
-         "Kontoinhaber", "Kreditinstitut", "Verwendungszweck", "Quelle der Bankverbindung"),
-    "en": ("Donation information", "Campaign", "Projects", "Donations are needed for",
-           "Account holder", "Bank", "Reference", "Source of the bank details"),
-    "fr": ("Informations sur les dons", "Campagne", "Projets", "Les dons servent à",
-           "Titulaire du compte", "Banque", "Motif", "Source des coordonnées bancaires"),
-    "es": ("Información sobre donaciones", "Campaña", "Proyectos", "Las donaciones se necesitan para",
-           "Titular de la cuenta", "Banco", "Concepto", "Fuente de los datos bancarios"),
+    "": dict(donate="Spendeninformationen", campaign="Kampagne", projects="Projekte", need="Spenden werden benötigt für",
+             holder="Kontoinhaber", bank="Kreditinstitut", purpose="Verwendungszweck", source="Quelle der Bankverbindung"),
+    "en": dict(donate="Donation information", campaign="Campaign", projects="Projects", need="Donations are needed for",
+               holder="Account holder", bank="Bank", purpose="Reference", source="Source of the bank details"),
+    "fr": dict(donate="Informations sur les dons", campaign="Campagne", projects="Projets", need="Les dons servent à",
+               holder="Titulaire du compte", bank="Banque", purpose="Motif", source="Source des coordonnées bancaires"),
+    "es": dict(donate="Información sobre donaciones", campaign="Campaña", projects="Proyectos",
+               need="Las donaciones se necesitan para", holder="Titular de la cuenta", bank="Banco", purpose="Concepto",
+               source="Fuente de los datos bancarios"),
 }
 
 
 def submission_fields(raw):
-    """A form entry's fields (moss writes each value as JSON), or None for a page with a body."""
-    top = re.fullmatch(r"---\n(.*?)\n---\s*", raw.decode(errors="replace"), re.S)
-    if not top:
+    """A form entry's fields as one-line strings (moss writes each value as JSON), or None for any other page."""
+    front, body = split_front(raw.decode(errors="replace"))
+    if front is None or body.strip():
         return None
     fields = {}
-    for line in top[1].splitlines():
+    for line in front.splitlines():
         key, _, value = line.partition(": ")
         try:
             value = json.loads(value)
         except ValueError:
             continue
-        fields[key] = " ".join(value.split()) if isinstance(value, str) else value
+        if isinstance(value, (str, int, float)):
+            fields[key] = " ".join(str(value).split())
     return fields if fields.get("organisation") else None
 
 
+def web_link(value):
+    return value if re.fullmatch(r"https?://[^\s<>()\"]+", value or "") else None
+
+
 def record(fields, words):
-    donate, campaign, projects, need, holder, bank, purpose, source = words
-    text = lambda key: inert(found) if isinstance(found := fields.get(key), str) else ""
-    def link(key):
-        found = fields.get(key)
-        return found if isinstance(found, str) and re.fullmatch(r"https?://[^\s<>()\"]+", found) else None
-    site = link("quelle")
+    text = lambda key: inert(fields.get(key, ""))
+    site, donate, where = (web_link(fields.get(k)) for k in ("quelle", "spendenlink", "bankquelle"))
     lines = [f"### [{text('organisation')}](<{site}>)" if site else f"### {text('organisation')}", text("beschreibung")]
-    if spend := link("spendenlink"):
-        lines.append(f"[{donate}](<{spend}>)")
-    lines += [f"{label}: {text(key)}" for key, label in (("kampagne", campaign), ("projekte", projects), ("bedarf", need))
-              if text(key)]
-    bank_lines = [f"{label}: {text(key)}" for key, label in
-                  (("inhaber", holder), ("iban", "IBAN"), ("bic", "BIC"), ("bank", bank), ("zweck", purpose)) if text(key)]
-    if bank_lines and (where := link("bankquelle")):
-        bank_lines.append(f"[{source}](<{where}>)")
-    elif bank_lines and text("bankquelle"):
-        bank_lines.append(f"{source}: {text('bankquelle')}")
-    lines.append("\\\n".join(bank_lines))
+    if donate:
+        lines.append(f"[{words['donate']}](<{donate}>)")
+    lines += [f"{words[label]}: {text(key)}" for key, label in (("kampagne", "campaign"), ("projekte", "projects"),
+                                                                 ("bedarf", "need")) if text(key)]
+    bank = [f"{label}: {text(key)}" for key, label in (("inhaber", words["holder"]), ("iban", "IBAN"), ("bic", "BIC"),
+                                                        ("bank", words["bank"]), ("zweck", words["purpose"])) if text(key)]
+    if bank and where:
+        bank.append(f"[{words['source']}](<{where}>)")
+    elif bank and text("bankquelle"):
+        bank.append(f"{words['source']}: {text('bankquelle')}")
+    lines.append("\\\n".join(bank))
     return "\n\n".join(line for line in lines if line)
 
 
-def as_records(want):
-    """{path: bytes} with every moved submission under a list folder turned into a record."""
+def record_name(path, taken):
+    """The path without its date prefix, which would print under the record; the hand-written ones show none."""
+    named = str(P(path).with_name(re.sub(r"^\d{4}-\d{2}-\d{2}[- ]+", "", P(path).name)))
+    return path if named in taken else named
+
+
+def as_records(want, inboxes):
+    """{path: bytes} with every moved form entry under a list folder, never in an inbox, turned into a record."""
     done = {}
     for path, raw in want.items():
         parts = P(path).parts
-        language = parts[0] if parts[0] in RECORD_WORDS and len(parts) > 2 else ""
-        fields = (path.endswith(".md") and parts[bool(language)] in RECORD_DIRS) and submission_fields(raw)
-        if not fields:
+        language = parts[0] if len(parts) > 2 and parts[0] in RECORD_WORDS else ""
+        category = parts[1 if language else 0]
+        in_inbox = any(path.startswith(inbox + "/") for inbox in inboxes)
+        fields = (path.endswith(".md") and category in RECORD_DIRS and not in_inbox and submission_fields(raw)) or None
+        if fields is None:
             done[path] = raw
             continue
-        entry = str(fields.get("entry", ""))
-        head = f"---\ntitle: {json.dumps(fields['organisation'], ensure_ascii=False)}\norder: {1000 + int(entry) if entry.isdigit() else 1000}\n---\n\n"
-        # the date in the file name would print under the record; the hand-written ones show none
-        named = str(P(path).with_name(re.sub(r"^\d{4}-\d{2}-\d{2}[- ]+", "", P(path).name)))
-        done[path if named in want or named in done else named] = (head + record(fields, RECORD_WORDS[language]) + "\n").encode()
+        entry = fields.get("entry", "")
+        head = (f"---\ntitle: {json.dumps(fields['organisation'], ensure_ascii=False)}\n"
+                f"order: {1000 + int(entry) if entry.isdigit() else 1000}\n---\n\n")
+        done[record_name(path, want.keys() | done.keys())] = (head + record(fields, RECORD_WORDS[language]) + "\n").encode()
     return done
 
 
@@ -648,7 +661,7 @@ def main():
         hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
                           "if that was meant, run the workflow by hand with 'gone on purpose'")
 
-    lay_out(out, as_records(want) if row.get("records_from_submissions") else want)
+    lay_out(out, as_records(want, inboxes) if row.get("records_from_submissions") else want)
     sign_in(out)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
