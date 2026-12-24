@@ -261,5 +261,27 @@ class OstUnchanged(unittest.TestCase):
         self.assertTrue(load("fokus-lsa").WHOLE)
 
 
+class WriteLinkGuard(unittest.TestCase):
+    def guard(self, shares, owner):
+        from unittest.mock import patch
+        m = load("fokus-review")
+        reply = io.BytesIO(json.dumps({"ocs": {"data": shares}}).encode())
+        reply.__enter__, reply.__exit__ = lambda: reply, lambda *a: None
+        xml = (f'<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:response><d:propstat><d:prop>'
+               f'<oc:owner-id>{owner}</oc:owner-id></d:prop></d:propstat></d:response></d:multistatus>').encode()
+        m.dav = lambda *a, **k: (207, xml)
+        with patch.object(m.urllib.request, "urlopen", lambda *a, **k: reply):
+            return m.open_write_link()
+
+    def test_an_owner_with_no_shares_may_publish(self):
+        self.assertIsNone(self.guard([], "u"))
+
+    def test_someone_else_who_sees_no_share_holds(self):
+        self.assertIn("cannot see", self.guard([], "grit"))
+
+    def test_a_writable_public_link_holds_even_for_the_owner(self):
+        self.assertIn("public link", self.guard([{"share_type": 3, "permissions": 15, "id": 9, "uid_file_owner": "u"}], "u"))
+
+
 if __name__ == "__main__":
     unittest.main()

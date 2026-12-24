@@ -530,6 +530,13 @@ def save_state(state, remembered=None):
         sys.exit("::error::Saving state.json failed")
 
 
+def folder_owner():
+    status, body = dav("PROPFIND", FOLDER + "/", b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
+                       b'<d:prop><oc:owner-id/></d:prop></d:propfind>', {"Depth": "0", "Content-Type": "application/xml"})
+    owner = ET.fromstring(body).find(".//{http://owncloud.org/ns}owner-id") if status == 207 else None
+    return owner.text if owner is not None else None
+
+
 def open_write_link():
     """Why the folder cannot be trusted as the site's own, or None. Fails closed: when this account cannot
     see the folder's shares (the share to itself among them), it cannot tell that no one else may write."""
@@ -542,7 +549,8 @@ def open_write_link():
     except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError, KeyError) as e:
         return f"the folder's shares could not be read ({type(e).__name__})"
     me = os.environ["NC_USER"]
-    if not any(me in (s.get("share_with"), s.get("uid_file_owner")) for s in shares):
+    # an owner sees every share, so its empty list is complete; anyone else must find the share to itself
+    if not any(me in (s.get("share_with"), s.get("uid_file_owner")) for s in shares) and folder_owner() != me:
         return "this account cannot see who the folder is shared with"
     # a public link (type 3) that may do more than read
     links = [s for s in shares if s.get("share_type") == 3 and s.get("permissions", 0) & ~1]
