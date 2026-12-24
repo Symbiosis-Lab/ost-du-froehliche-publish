@@ -165,6 +165,34 @@ class Whole(unittest.TestCase):
         m.check_fokus.assert_called_once()
         self.assertEqual(m.save_state.call_args.args[0]["published"], m.fingerprint({"index.md": old["index.md"]}, False))
 
+    def test_a_moved_submission_is_published_as_a_record(self):
+        from unittest.mock import patch, Mock
+        m = load("fokus-review")
+        moved = "en/Spenden/Group/2026-12-22-form-4507.md"
+        entry = ('---\nart: "new"\norganisation: "Club <b>[x]</b>"\nquelle: "https://example.org/"\n'
+                 'spendenlink: "javascript:alert(1)"\niban: "DE00 TEST"\npseudonym: "INTERN4507"\nentry: 2\n---\n').encode()
+        listed = {"": ("", True, "root", 0), "index.md": ("index.md", False, "i", 0), moved: (moved, False, "s", 0)}
+        m.listing = Mock(side_effect=[listed, listed])
+        m.load_state, m.save_state, m.open_write_link = dict, Mock(), lambda: None
+        m.dav = Fake({"index.md": (b"Home", "i"), moved: (entry, "s")})
+        built = {}
+        def moss(args, **kw):
+            if "deploy" in args:
+                out = pathlib.Path(args[args.index("deploy") + 1])
+                built.update((str(p.relative_to(out)), p.read_text()) for p in out.rglob("*.md"))
+            return Mock(returncode=0, stdout="", stderr="")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m.tempfile, "mkdtemp", return_value=tmp), \
+                patch.dict(os.environ, MOSS_PUBLIC_JSON="{}", MOSS_SECRET_KEY="test"), \
+                patch.object(m.subprocess, "run", side_effect=moss):
+            m.main()
+        page = built.pop("en/Spenden/Group/form-4507.md")
+        self.assertEqual(set(built), {"index.md"})
+        self.assertIn("### [Club &lt;b&gt;&#91;x&#93;&lt;/b&gt;](<https://example.org/>)", page)
+        self.assertIn("order: 1002", page)
+        self.assertIn("IBAN: DE00 TEST", page)
+        self.assertNotIn("javascript", page)
+        self.assertNotIn("INTERN4507", page)
+
     def test_missing_or_empty_translated_list_stops_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

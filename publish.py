@@ -43,7 +43,8 @@ SITES = {
                       ours=ALL, guests=None, guest_categories=set()),
     # the review copy: its form entries are delivered into the folder's inbox on every run
     "fokus-review": dict(site="fokus-lsa-review-21dez", moss="0.15.35", folder="Fokus Sachsen-Anhalt (Staging)",
-                         name="Fokus Sachsen-Anhalt (Staging)", home="index.md", ours=ALL, guests=None, guest_categories=set()),
+                         name="Fokus Sachsen-Anhalt (Staging)", home="index.md", ours=ALL, guests=None, guest_categories=set(),
+                         records_from_submissions=True),
 }
 which = sys.argv[1] if len(sys.argv) > 1 else ""
 if which not in SITES:
@@ -383,6 +384,76 @@ def plain(raw, title, guest):
     return f"---\n{head}\n---\n\n{body}\n"
 
 
+# A moss stream draws a page's body, and a form entry is frontmatter only, so until moss draws declared fields
+# a submission a curator moved into a list folder is given a body shaped like the hand-written records.
+# Only the fields named here reach the page; whatever else the entry holds stays in the folder.
+RECORD_DIRS = ("Spenden", "Netzwerk")
+RECORD_WORDS = {
+    "": ("Spendeninformationen", "Kampagne", "Projekte", "Spenden werden benötigt für",
+         "Kontoinhaber", "Kreditinstitut", "Verwendungszweck", "Quelle der Bankverbindung"),
+    "en": ("Donation information", "Campaign", "Projects", "Donations are needed for",
+           "Account holder", "Bank", "Reference", "Source of the bank details"),
+    "fr": ("Informations sur les dons", "Campagne", "Projets", "Les dons servent à",
+           "Titulaire du compte", "Banque", "Motif", "Source des coordonnées bancaires"),
+    "es": ("Información sobre donaciones", "Campaña", "Proyectos", "Las donaciones se necesitan para",
+           "Titular de la cuenta", "Banco", "Concepto", "Fuente de los datos bancarios"),
+}
+
+
+def submission_fields(raw):
+    """A form entry's fields (moss writes each value as JSON), or None for a page with a body."""
+    top = re.fullmatch(r"---\n(.*?)\n---\s*", raw.decode(errors="replace"), re.S)
+    if not top:
+        return None
+    fields = {}
+    for line in top[1].splitlines():
+        key, _, value = line.partition(": ")
+        try:
+            value = json.loads(value)
+        except ValueError:
+            continue
+        fields[key] = " ".join(value.split()) if isinstance(value, str) else value
+    return fields if fields.get("organisation") else None
+
+
+def record(fields, words):
+    donate, campaign, projects, need, holder, bank, purpose, source = words
+    text = lambda key: inert(found) if isinstance(found := fields.get(key), str) else ""
+    def link(key):
+        found = fields.get(key)
+        return found if isinstance(found, str) and re.fullmatch(r"https?://[^\s<>()\"]+", found) else None
+    site = link("quelle")
+    lines = [f"### [{text('organisation')}](<{site}>)" if site else f"### {text('organisation')}", text("beschreibung")]
+    if spend := link("spendenlink"):
+        lines.append(f"[{donate}](<{spend}>)")
+    lines += [f"{label}: {text(key)}" for key, label in (("kampagne", campaign), ("projekte", projects), ("bedarf", need))
+              if text(key)]
+    bank_lines = [f"{label}: {text(key)}" for key, label in
+                  (("inhaber", holder), ("iban", "IBAN"), ("bic", "BIC"), ("bank", bank), ("zweck", purpose)) if text(key)]
+    if bank_lines and (where := link("bankquelle") or text("bankquelle")):
+        bank_lines.append(f"[{source}](<{where}>)" if link("bankquelle") else f"{source}: {where}")
+    lines.append("\\\n".join(bank_lines))
+    return "\n\n".join(line for line in lines if line)
+
+
+def as_records(want):
+    """{path: bytes} with every moved submission under a list folder turned into a record."""
+    done = {}
+    for path, raw in want.items():
+        parts = P(path).parts
+        language = parts[0] if parts[0] in RECORD_WORDS and len(parts) > 2 else ""
+        fields = (path.endswith(".md") and parts[bool(language)] in RECORD_DIRS) and submission_fields(raw)
+        if not fields:
+            done.setdefault(path, raw)
+            continue
+        entry = str(fields.get("entry", ""))
+        head = f"---\ntitle: {json.dumps(fields['organisation'], ensure_ascii=False)}\norder: {1000 + int(entry) if entry.isdigit() else 1000}\n---\n\n"
+        # the date in the file name would print under the record; the hand-written ones show none
+        named = str(P(path).with_name(re.sub(r"^\d{4}-\d{2}-\d{2}[- ]+", "", P(path).name)))
+        done[path if named in want or named in done else named] = (head + record(fields, RECORD_WORDS[language]) + "\n").encode()
+    return done
+
+
 def pages(files, uids):
     """What the publishing folder holds, {path: bytes}, from the shared folder's files {path: bytes}."""
     want, names = {}, set()
@@ -575,7 +646,7 @@ def main():
         hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
                           "if that was meant, run the workflow by hand with 'gone on purpose'")
 
-    lay_out(out, want)
+    lay_out(out, as_records(want) if row.get("records_from_submissions") else want)
     sign_in(out)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
