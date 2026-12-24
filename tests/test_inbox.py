@@ -164,7 +164,7 @@ class ProductionRecords(unittest.TestCase):
         laid = {}
         m.lay_out = lambda out, contents: laid.update(contents) or (_ for _ in ()).throw(StopIteration)
         folder = Folder({".moss/config.toml": (CONFIG, '"c"'), "index.md": (b"Home", '"i"'),
-                         "Spenden/Demo/a.md": (entry, '"a"'), "Eingang/b.md": (entry, '"b"')})
+                         "Kuratiert/Demo/a.md": (entry, '"a"'), "Eingang/b.md": (entry, '"b"')})
         m.dav = folder
         m.listing = lambda: {"": ("", True, "root", 0), **{k: (k, False, e, 0) for k, (_, e) in folder.files.items()}}
         m.load_state = lambda: {}
@@ -181,8 +181,8 @@ class ProductionRecords(unittest.TestCase):
                 m.main()
             except (StopIteration, SystemExit):
                 pass
-        self.assertIn(b"Verein", laid["Spenden/Demo/a.md"])
-        self.assertNotEqual(laid["Spenden/Demo/a.md"], entry)
+        self.assertIn(b"Verein", laid["Kuratiert/Demo/a.md"])
+        self.assertNotEqual(laid["Kuratiert/Demo/a.md"], entry)
         self.assertEqual(laid["Eingang/b.md"], entry)
 
 

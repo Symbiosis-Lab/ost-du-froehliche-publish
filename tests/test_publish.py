@@ -166,10 +166,10 @@ class Whole(unittest.TestCase):
     def test_a_moved_submission_is_published_as_a_record(self):
         from unittest.mock import patch, Mock
         m = load("fokus-review")
-        moved = "en/Spenden/Group/2026-12-22-form-4507.md"
+        moved = "en/Kuratiert/Group/2026-12-22-form-4507.md"
         entry = ('---\nart: "new"\norganisation: "Club <b>[x]</b>"\nquelle: "https://example.org/"\n'
                  'spendenlink: "javascript:alert(1)"\niban: "DE00 TEST"\npseudonym: "INTERN4507"\nentry: 2\n---\n').encode()
-        inbox, config = "Eingang/Spenden/x.md", b'[forms.melden]\ninbox = "Eingang"\n'
+        inbox, config = "Eingang/Kuratiert/x.md", b'[forms.melden]\ninbox = "Eingang"\n'
         listed = {"": ("", True, "root", 0), **{k: (k, False, k, 0) for k in ("index.md", moved, inbox, ".moss/config.toml")}}
         m.listing = Mock(side_effect=[listed, listed])
         m.load_state, m.save_state, m.open_write_link = dict, Mock(), lambda: None
@@ -185,7 +185,7 @@ class Whole(unittest.TestCase):
                 patch.dict(os.environ, MOSS_PUBLIC_JSON="{}", MOSS_SECRET_KEY="test"), \
                 patch.object(m.subprocess, "run", side_effect=moss):
             m.main()
-        page = built.pop("en/Spenden/Group/form-4507.md")
+        page = built.pop("en/Kuratiert/Group/form-4507.md")
         # moss leaves the inbox out of the site (`[forms] inbox`); the copy keeps it exactly as filed
         self.assertEqual(built.pop(inbox), entry.decode())
         self.assertEqual(set(built), {"index.md"})
@@ -199,21 +199,21 @@ class Whole(unittest.TestCase):
         m = load("fokus-review")
         entry = ('---\norganisation: "A\\n### Big [x](javascript:alert(1))"\nquelle: "ftp://example.org/"\n'
                  'spendenlink: "data:text/html,hi"\nbeschreibung: "<script>x</script>"\nentry: 1\n---\n').encode()
-        page = m.as_records({"Spenden/G/a.md": entry}, ())["Spenden/G/a.md"].decode()
+        page = m.as_records({"Kuratiert/G/a.md": entry}, ())["Kuratiert/G/a.md"].decode()
         self.assertEqual(page.count("\n###"), 1)
         self.assertIn("### A ### Big &#91;x&#93;(javascript:alert(1))\n", page)
         for gone in ("ftp:", "data:", "<script>", "](<"):
             self.assertNotIn(gone, page)
         self.assertIn('title: "A ### Big [x](javascript:alert(1))"', page)
-        numeric = m.as_records({"Spenden/G/b.md": b"---\norganisation: 42\n---\n"}, ())["Spenden/G/b.md"]
+        numeric = m.as_records({"Kuratiert/G/b.md": b"---\norganisation: 42\n---\n"}, ())["Kuratiert/G/b.md"]
         self.assertIn(b'title: "42"', numeric)
 
     def test_an_inbox_entry_is_never_made_a_record_even_in_a_category_named_like_it(self):
         m = load("fokus-review")
         entry = b'---\norganisation: "A"\nentry: 1\n---\n'
-        want = {"Eingang/a.md": entry, "Eingang/Zur\u00fcckgestellt/b.md": entry, "Spenden/c.md": entry}
-        self.assertEqual(m.as_records(want, ("Eingang", "Eingang/Zur\u00fcckgestellt", "Spenden")), want)
-        self.assertNotEqual(m.as_records(want, ("Eingang",))["Spenden/c.md"], entry)
+        want = {"Eingang/a.md": entry, "Eingang/Zur\u00fcckgestellt/b.md": entry, "Kuratiert/c.md": entry}
+        self.assertEqual(m.as_records(want, ("Eingang", "Eingang/Zur\u00fcckgestellt", "Kuratiert")), want)
+        self.assertNotEqual(m.as_records(want, ("Eingang",))["Kuratiert/c.md"], entry)
 
     def test_dry_run_saves_nothing(self):
         m = load("fokus-lsa", "--dry-run")

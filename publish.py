@@ -391,7 +391,7 @@ def plain(raw, title, guest):
 
 # A stream draws only a page's body and a form entry has none: until moss draws declared fields,
 # the published copy of a moved entry gets a body like the hand-written records, from these fields only.
-RECORD_DIRS = ("Spenden", "Netzwerk")
+RECORD_DIRS = ("Kuratiert",)
 RECORD_WORDS = {
     "": dict(donate="Spendeninformationen", campaign="Kampagne", projects="Projekte", need="Spenden werden benötigt für",
              holder="Kontoinhaber", bank="Kreditinstitut", purpose="Verwendungszweck", source="Quelle der Bankverbindung"),
