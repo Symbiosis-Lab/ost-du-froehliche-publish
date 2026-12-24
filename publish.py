@@ -430,8 +430,10 @@ def record(fields, words):
               if text(key)]
     bank_lines = [f"{label}: {text(key)}" for key, label in
                   (("inhaber", holder), ("iban", "IBAN"), ("bic", "BIC"), ("bank", bank), ("zweck", purpose)) if text(key)]
-    if bank_lines and (where := link("bankquelle") or text("bankquelle")):
-        bank_lines.append(f"[{source}](<{where}>)" if link("bankquelle") else f"{source}: {where}")
+    if bank_lines and (where := link("bankquelle")):
+        bank_lines.append(f"[{source}](<{where}>)")
+    elif bank_lines and text("bankquelle"):
+        bank_lines.append(f"{source}: {text('bankquelle')}")
     lines.append("\\\n".join(bank_lines))
     return "\n\n".join(line for line in lines if line)
 
@@ -444,7 +446,7 @@ def as_records(want):
         language = parts[0] if parts[0] in RECORD_WORDS and len(parts) > 2 else ""
         fields = (path.endswith(".md") and parts[bool(language)] in RECORD_DIRS) and submission_fields(raw)
         if not fields:
-            done.setdefault(path, raw)
+            done[path] = raw
             continue
         entry = str(fields.get("entry", ""))
         head = f"---\ntitle: {json.dumps(fields['organisation'], ensure_ascii=False)}\norder: {1000 + int(entry) if entry.isdigit() else 1000}\n---\n\n"
