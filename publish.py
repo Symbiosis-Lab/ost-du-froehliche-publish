@@ -44,7 +44,7 @@ SITES = {
     # the review copy: its form entries are delivered into the folder's inbox on every run
     "fokus-review": dict(site="fokus-lsa-review-21dez", moss="0.15.35", folder="Fokus Sachsen-Anhalt (Staging)",
                          name="Fokus Sachsen-Anhalt (Staging)", home="index.md", ours=ALL, guests=None, guest_categories=set(),
-                         records_from_submissions=True),
+                         records_from_submissions=True, allow_mass_removal=True),
 }
 which = sys.argv[1] if len(sys.argv) > 1 else ""
 if which not in SITES:
@@ -654,6 +654,8 @@ def main():
         hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
                           "if that was meant, run the workflow by hand with 'gone on purpose'")
 
+    if "--gone-on-purpose" in flags and row.get("allow_mass_removal"):
+        os.environ["MOSS_DEPLOY_ALLOW_MASS_REMOVE"] = "1"  # the server also refuses a build far smaller than the live site
     lay_out(out, as_records(want, inboxes) if row.get("records_from_submissions") else want)
     sign_in(out)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
