@@ -277,6 +277,11 @@ FORMS = ".moss/data/forms/"
 RECEIPTS = FORMS + "delivered/"
 
 
+def pull_files(files):
+    """What moss needs to file new entries: its own state and the pages, since the forms are found in the pages."""
+    return {k: v for k, v in files.items() if k.startswith(".moss/") or k.endswith(".md")}
+
+
 def inbox_folders(files):
     """Where the folder's forms file their entries (`[forms.*] inbox`, and its `held` folder inside); () without forms."""
     if ".moss/config.toml" not in files:
@@ -605,7 +610,7 @@ def main():
             if why := open_write_link():  # a guest who can write could plant a receipt and suppress an entry
                 hold(state, mark, why, retry=True)
             work = pathlib.Path(tempfile.mkdtemp())
-            lay_out(work, fetch({k: v for k, v in files.items() if k.startswith(".moss/")}))
+            lay_out(work, fetch(pull_files(files)))
             sign_in(work)
             before = snapshot(work)
             problem = receive(work, inboxes, entries)

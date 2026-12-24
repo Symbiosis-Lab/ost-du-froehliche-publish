@@ -270,3 +270,10 @@ class WriteLinkGuard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PullFiles(unittest.TestCase):
+    def test_a_run_with_nothing_new_still_lays_out_the_pages_that_declare_the_forms(self):
+        m = load("fokus-review")
+        files = {"mitmachen.md": 1, ".moss/config.toml": 2, "cover.jpg": 3, "Eingang/a.md": 4}
+        self.assertEqual(set(m.pull_files(files)), {"mitmachen.md", ".moss/config.toml", "Eingang/a.md"})
