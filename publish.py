@@ -6,15 +6,17 @@ The publishing key comes from a secret and never enters the folder. What moss mu
 (its record of the last publish, the ids it gave new pages) is kept in a Nextcloud folder shared with nobody.
 A site whose folder is all its own, with no guests (fokus-lsa), is different: the run is one more computer with
 the folder. It publishes an exact copy of the folder, and writes back to the folder what moss wrote in `.moss/`.
+When its `.moss/config.toml` has forms with an inbox, every run, published or not, also pulls the site's new form
+entries and puts each into that inbox folder; inbox pages are never published and never replace a file.
 
-usage: python3 -I publish.py live|test|fokus-lsa [--now] [--gone-on-purpose] [--dry-run] [--seed]
+usage: python3 -I publish.py live|test|fokus-lsa|fokus-review [--now] [--gone-on-purpose] [--dry-run] [--seed]
 --seed (once, whole-folder sites) puts the remembered record into the folder's `.moss/`, never overwriting;
 --now skips the wait, --gone-on-purpose publishes although many of the site's own pages are gone,
 --dry-run asks moss what would change and saves nothing.
 Environment: NC_URL, NC_USER, NC_PASSWORD; to publish also MOSS_PUBLIC_JSON and MOSS_SECRET_KEY.
 """
 import base64, datetime, email.utils, hashlib, html, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, time
-import unicodedata, urllib.error, urllib.parse, urllib.request
+import tomllib, unicodedata, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath as P
 
@@ -39,6 +41,9 @@ SITES = {
     # only Grit and we can write this folder, so all of it is the site's own; a run holds if a write link appears
     "fokus-lsa": dict(site="fokus-lsa", moss="0.15.35", folder="Fokus Sachsen-Anhalt", name="Fokus Sachsen-Anhalt", home="index.md",
                       ours=ALL, guests=None, guest_categories=set()),
+    # the review copy: its form entries are delivered into the folder's inbox on every run
+    "fokus-review": dict(site="fokus-lsa-review-21dez", moss="0.15.35", folder="Fokus Sachsen-Anhalt (Staging)",
+                         name="Fokus Sachsen-Anhalt (Staging)", home="index.md", ours=ALL, guests=None, guest_categories=set()),
 }
 which = sys.argv[1] if len(sys.argv) > 1 else ""
 if which not in SITES:
@@ -234,9 +239,89 @@ def deploy_args(out, dry_run):
     return args if WHOLE else args + ["--accept-stale-content"]
 
 
-def fingerprint(files, guests_there):
+def fingerprint(files, guests_there, inboxes=()):
+    """What the site is built from; the form inboxes are never published, so what lands in them changes nothing."""
     return hashlib.sha256(pathlib.Path(__file__).read_bytes() + bytes([guests_there]) + b"".join(
-        k.encode() + b"\0" + v[2].encode() + b"\0" for k, v in sorted(files.items()))).hexdigest()
+        k.encode() + b"\0" + v[2].encode() + b"\0" for k, v in sorted(files.items())
+        if not k.startswith(tuple(i + "/" for i in inboxes)))).hexdigest()
+
+
+def fetch(files):
+    """{path: bytes} of these folder files."""
+    got = {}
+    for path, (stored, _, _, _) in files.items():
+        status, data = dav("GET", f"{FOLDER}/{stored}")
+        if status != 200:
+            sys.exit(f"::error::Reading {path} failed: HTTP {status}")
+        got[path] = data
+    return got
+
+
+def sign_in(out):
+    identity = out / ".moss/identity"
+    identity.mkdir(parents=True, exist_ok=True)
+    (identity / "public.json").write_text(os.environ["MOSS_PUBLIC_JSON"])
+    (identity / "secret-key").write_text(os.environ["MOSS_SECRET_KEY"])
+    (identity / "secret-key").chmod(0o600)
+
+
+FORMS = ".moss/data/forms/"
+RECEIPTS = FORMS + "delivered/"
+
+
+def inbox_folders(files):
+    """Where the folder's forms file their entries (`[forms.*] inbox`, and its `held` folder inside); () without forms."""
+    if not WHOLE or ".moss/config.toml" not in files:
+        return ()
+    config = fetch({".moss/config.toml": files[".moss/config.toml"]})[".moss/config.toml"]
+    forms = tomllib.loads(config.decode()).get("forms", {})
+    return tuple(sorted({d for f in forms.values() if f.get("inbox")
+                         for d in (f["inbox"], f"{f['inbox']}/{f.get('held', 'Zurückgestellt')}")}))
+
+
+def receive(out, inboxes, entries):
+    """Pull the hosted site's new form entries into the copy and put each new inbox page into the folder, never over
+    a file. A receipt per entry number outlives the page, so a moved or edited page never comes back.
+    Returns what stopped it, or None."""
+    run = subprocess.run(MOSS + ["data", "pull", str(out), "forms"], capture_output=True, text=True, timeout=300)
+    try:
+        pulled = isinstance(json.loads(run.stdout).get("forms"), int)
+    except ValueError:
+        pulled = False
+    if run.returncode or not pulled:
+        return "Pulling the form entries failed: " + (run.stderr or run.stdout).strip()[-300:]
+    (out / RECEIPTS).mkdir(parents=True, exist_ok=True)
+    for inbox in inboxes:
+        for page in sorted((out / inbox).glob("*.md")):
+            rel = page.relative_to(out).as_posix()
+            if unicodedata.normalize("NFC", rel) in entries:  # it came from the folder
+                continue
+            data = page.read_bytes()
+            head, _, rest = data.partition(b"\n---\n")
+            entry = re.search(rb"(?m)^entry: ([0-9]+)$", head)
+            if page.is_symlink() or not data.startswith(b"---\n") or not rest or not entry:
+                return f"{rel} is not a form entry; nothing more was delivered."
+            receipt = out / RECEIPTS / entry[1].decode()
+            if receipt.exists():
+                continue
+            status = dav("PUT", f"{FOLDER}/{rel}", data, {"If-None-Match": "*"})[0]
+            if status not in (201, 412) or dav("GET", f"{FOLDER}/{rel}") != (200, data):
+                return f"{rel} could not be written to the folder as it is; an existing file is never replaced."
+            receipt.touch()
+            say(f"Delivered {rel}.")
+
+
+def write_records(out, before, entries, files, state, guests_there, inboxes, problem):
+    """Write back what moss wrote; when delivery stopped, the pulled entries stay at the hosted site for the next run.
+    Returns the folder's new fingerprint."""
+    changes = {k: v for k, v in changed(before, snapshot(out)).items()
+               if not (problem and k.startswith(FORMS) and not k.startswith(RECEIPTS))}
+    written = write_back(changes, {k: v[2] for k, v in entries.items()}, state)
+    # A concurrent edit has not been deployed. Only advance metadata we wrote ourselves.
+    if written:
+        latest = listing()
+        files.update({k: latest[k] for k in written if k in latest})
+    return fingerprint(files, guests_there, inboxes)
 
 
 LINK = re.compile(r"<(?P<auto>https?://[^\s<>]+)>"
@@ -423,9 +508,22 @@ def main():
             else:
                 say(f"{path}: HTTP {put_back(path, data, None)}")
         sys.exit(0)
-    mark = fingerprint(files, guests_there)
+    inboxes = inbox_folders(files)
+    mark = fingerprint(files, guests_there, inboxes)
     age = time.time() - entries[""][3]
     if mark == state.get("published"):
+        if inboxes:
+            work = pathlib.Path(tempfile.mkdtemp())
+            for path, data in fetch({k: v for k, v in files.items() if k.startswith(".moss/")}).items():
+                (work / path).parent.mkdir(parents=True, exist_ok=True)
+                (work / path).write_bytes(data)
+            sign_in(work)
+            before = snapshot(work)
+            problem = receive(work, inboxes, entries)
+            state["published"] = write_records(work, before, entries, files, state, guests_there, inboxes, problem)
+            save_state(state)
+            if problem:
+                sys.exit(f"::error::{problem}")
         if entries[""][3] > state.get("published_at", 0):  # changed and changed back: the site still shows the folder
             state["published_at"] = time.time()
             save_state(state)
@@ -442,12 +540,7 @@ def main():
     if OURS is ALL and (why := open_write_link()):
         hold(state, mark, why, retry=True)
 
-    src = {}
-    for path, (stored, _, _, _) in files.items():
-        status, data = dav("GET", f"{FOLDER}/{stored}")
-        if status != 200:
-            sys.exit(f"::error::Reading {path} failed: HTTP {status}")
-        src[path] = data
+    src = fetch(files)
 
     work = pathlib.Path(tempfile.mkdtemp())
     out = work / NAME
@@ -462,7 +555,8 @@ def main():
             uids = json.loads((out / "uids.json").read_text()) if (out / "uids.json").exists() else {}
         want = pages(src, uids)
 
-    own = [k for k in want if k.endswith(".md") and not k.startswith(".moss/") and not (GUESTS and k.startswith(GUESTS + "/"))]
+    own = [k for k in want if k.endswith(".md") and not k.startswith(".moss/") and not (GUESTS and k.startswith(GUESTS + "/"))
+           and not k.startswith(tuple(i + "/" for i in inboxes))]
     if HOME not in want:
         hold(state, mark, "the home page is missing")
     if GUESTS and not guests_there:
@@ -474,11 +568,7 @@ def main():
     for path, data in want.items():
         (out / path).parent.mkdir(parents=True, exist_ok=True)
         (out / path).write_bytes(data)
-    identity = out / ".moss/identity"
-    identity.mkdir(parents=True, exist_ok=True)
-    (identity / "public.json").write_text(os.environ["MOSS_PUBLIC_JSON"])
-    (identity / "secret-key").write_text(os.environ["MOSS_SECRET_KEY"])
-    (identity / "secret-key").chmod(0o600)
+    sign_in(out)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
     if SITE == "fokus-lsa":
@@ -492,13 +582,10 @@ def main():
     if run.returncode:
         hold(state, mark, "moss refused: " + report.strip()[-400:], retry=True)
 
+    problem = None
     if WHOLE:
-        written = write_back(changed(before, snapshot(out)), {k: v[2] for k, v in entries.items()}, state)
-        # A concurrent edit has not been deployed. Only advance metadata we wrote ourselves.
-        if written:
-            latest = listing()
-            files.update({k: latest[k] for k in written if k in latest})
-            mark = fingerprint(files, guests_there)
+        problem = receive(out, inboxes, entries) if inboxes else None
+        mark = write_records(out, before, entries, files, state, guests_there, inboxes, problem)
         remembered = None
     else:
         # moss writes an id into each page it publishes for the first time; keep them for the next run's fresh copy
@@ -522,6 +609,8 @@ def main():
     line = next((l for l in report.splitlines() if l.startswith("Published ")), "Published.")
     summary(f"{line}\n\n{len(own)} pages of the site's own, {guests} from visitors.")
     say(f"{len(own)} pages of the site's own, {guests} from visitors.")
+    if problem:
+        sys.exit(f"::error::{problem}")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ on:
       site:
         description: Which site
         type: choice
-        options: [live, test, fokus-lsa]
+        options: [live, test, fokus-lsa, fokus-review]
         default: live
       now:
         description: Publish without waiting for two quiet minutes
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        site: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.site) || '["live", "fokus-lsa"]') }}
+        site: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.site) || '["live", "fokus-lsa", "fokus-review"]') }}
     concurrency:
       group: publish-${{ matrix.site }}
       cancel-in-progress: false
@@ -55,4 +55,4 @@ jobs:
           curl --fail --silent --show-error --max-time 30 --retry 3 --retry-all-errors
           -A "Mozilla/5.0" -o /dev/null "$PAGE"
         env:
-          PAGE: ${{ fromJSON('{"live":"https://ost-du-froehliche.mosspub.page/geheimtipps/","fokus-lsa":"https://fokus-lsa.mosspub.page/"}')[matrix.site] }}
+          PAGE: ${{ fromJSON('{"live":"https://ost-du-froehliche.mosspub.page/geheimtipps/","fokus-lsa":"https://fokus-lsa.mosspub.page/","fokus-review":"https://fokus-lsa-review-21dez.mosspub.page/"}')[matrix.site] }}
