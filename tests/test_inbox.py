@@ -101,6 +101,27 @@ class Inbox(unittest.TestCase):
         self.assertTrue(str(self.run_unchanged()).startswith("::error::"))
         self.assertEqual(self.delivered(), [])
 
+    def receive_from(self, build, entries=()):
+        """receive() on a copy that `build` fills; the pull itself finds nothing new."""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self.m.subprocess, "run", return_value=Mock(
+                returncode=0, stdout='{"forms": 0}', stderr="")):
+            out = pathlib.Path(tmp)
+            (out / "Eingang").mkdir()
+            build(out)
+            return self.m.receive(out, ("Eingang",), {k: () for k in entries})
+
+    def test_a_page_the_folder_already_holds_is_not_put_again(self):
+        write = lambda out: (out / "Eingang/old.md").write_bytes(b"---\nentry: 3\n---\nEdited by a curator\n")
+        self.assertIsNone(self.receive_from(write, ["Eingang/old.md"]))
+        self.assertEqual(self.folder.puts, [])
+
+    def test_a_link_stops_delivery(self):
+        def link(out):
+            (out / "real.md").write_bytes(ENTRY)
+            (out / "Eingang/l.md").symlink_to(out / "real.md")
+        self.assertIn("not a form entry", self.receive_from(link))
+        self.assertEqual(self.folder.puts, [])
+
     def test_inbox_pages_do_not_change_what_is_published(self):
         files = {"index.md": ("index.md", False, "v1", 0)}
         more = {**files, "Eingang/a.md": ("Eingang/a.md", False, "v2", 0)}
