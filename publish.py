@@ -257,6 +257,13 @@ def fetch(files):
     return got
 
 
+def lay_out(out, contents):
+    """Write {path: bytes} below `out`."""
+    for path, data in contents.items():
+        (out / path).parent.mkdir(parents=True, exist_ok=True)
+        (out / path).write_bytes(data)
+
+
 def sign_in(out):
     identity = out / ".moss/identity"
     identity.mkdir(parents=True, exist_ok=True)
@@ -271,7 +278,7 @@ RECEIPTS = FORMS + "delivered/"
 
 def inbox_folders(files):
     """Where the folder's forms file their entries (`[forms.*] inbox`, and its `held` folder inside); () without forms."""
-    if not WHOLE or ".moss/config.toml" not in files:
+    if ".moss/config.toml" not in files:
         return ()
     config = fetch({".moss/config.toml": files[".moss/config.toml"]})[".moss/config.toml"]
     forms = tomllib.loads(config.decode()).get("forms", {})
@@ -299,8 +306,11 @@ def receive(out, inboxes, entries):
             data = page.read_bytes()
             head, _, rest = data.partition(b"\n---\n")
             entry = re.search(rb"(?m)^entry: ([0-9]+)$", head)
-            if page.is_symlink() or not data.startswith(b"---\n") or not rest or not entry:
-                return f"{rel} is not a form entry; nothing more was delivered."
+            if page.is_symlink():
+                return f"{rel} is a link; nothing more was delivered."
+            if not data.startswith(b"---\n") or not rest or not entry:
+                say(f"Left {rel} alone: it is not a form entry.")
+                continue
             receipt = out / RECEIPTS / entry[1].decode()
             if receipt.exists():
                 continue
@@ -513,10 +523,10 @@ def main():
     age = time.time() - entries[""][3]
     if mark == state.get("published"):
         if inboxes:
+            if why := open_write_link():  # a guest who can write could plant a receipt and suppress an entry
+                hold(state, mark, why, retry=True)
             work = pathlib.Path(tempfile.mkdtemp())
-            for path, data in fetch({k: v for k, v in files.items() if k.startswith(".moss/")}).items():
-                (work / path).parent.mkdir(parents=True, exist_ok=True)
-                (work / path).write_bytes(data)
+            lay_out(work, fetch({k: v for k, v in files.items() if k.startswith(".moss/")}))
             sign_in(work)
             before = snapshot(work)
             problem = receive(work, inboxes, entries)
@@ -565,9 +575,7 @@ def main():
         hold(state, mark, f"{state['own'] - len(own)} of the site's own pages are gone; "
                           "if that was meant, run the workflow by hand with 'gone on purpose'")
 
-    for path, data in want.items():
-        (out / path).parent.mkdir(parents=True, exist_ok=True)
-        (out / path).write_bytes(data)
+    lay_out(out, want)
     sign_in(out)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 

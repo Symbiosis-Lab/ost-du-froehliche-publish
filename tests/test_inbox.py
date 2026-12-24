@@ -96,10 +96,15 @@ class Inbox(unittest.TestCase):
         self.assertNotIn(".moss/data/forms/delivered/7", self.folder.files)
         self.assertNotIn(".moss/data/forms/-.csv", self.folder.files)
 
-    def test_a_page_that_is_not_an_entry_stops_delivery(self):
-        self.pulled = {"Eingang/a.md": b"just text", "Eingang/b.md": ENTRY}
+    def test_a_stray_page_is_skipped_and_the_rest_is_delivered(self):
+        self.pulled = {"Eingang/a.md": b"just a note", "Eingang/b.md": ENTRY}
+        self.assertEqual(self.run_unchanged(), 0)
+        self.assertEqual(self.delivered(), ["Eingang/b.md"])
+
+    def test_a_write_link_holds_delivery_on_an_unchanged_folder(self):
+        self.m.open_write_link = lambda: "a public link may change the folder"
         self.assertTrue(str(self.run_unchanged()).startswith("::error::"))
-        self.assertEqual(self.delivered(), [])
+        self.assertEqual((self.pulls, self.folder.puts), ([], []))
 
     def receive_from(self, build, entries=()):
         """receive() on a copy that `build` fills; the pull itself finds nothing new."""
@@ -119,7 +124,7 @@ class Inbox(unittest.TestCase):
         def link(out):
             (out / "real.md").write_bytes(ENTRY)
             (out / "Eingang/l.md").symlink_to(out / "real.md")
-        self.assertIn("not a form entry", self.receive_from(link))
+        self.assertIn("is a link", self.receive_from(link))
         self.assertEqual(self.folder.puts, [])
 
     def test_inbox_pages_do_not_change_what_is_published(self):
