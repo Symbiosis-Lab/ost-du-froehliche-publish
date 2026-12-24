@@ -279,6 +279,9 @@ class WriteLinkGuard(unittest.TestCase):
     def test_someone_else_who_sees_no_share_holds(self):
         self.assertIn("cannot see", self.guard([], "grit"))
 
+    def test_an_unreadable_owner_reply_holds(self):
+        self.assertIn("cannot see", self.guard([], "<"))
+
     def test_a_writable_public_link_holds_even_for_the_owner(self):
         self.assertIn("public link", self.guard([{"share_type": 3, "permissions": 15, "id": 9, "uid_file_owner": "u"}], "u"))
 

@@ -304,15 +304,15 @@ def receive(out, inboxes, entries):
             rel = page.relative_to(out).as_posix()
             if unicodedata.normalize("NFC", rel) in entries:  # it came from the folder
                 continue
-            data = page.read_bytes()
-            front, _ = split_front(data.decode(errors="replace"))
-            entry = re.search(r"(?m)^entry: ([0-9]+)$", front or "")
             if page.is_symlink():
                 return f"{rel} is a link; nothing more was delivered."
+            data = page.read_bytes()
+            front, _ = split_front(data.decode(errors="replace"))
+            entry = re.search(r"(?m)^entry: ([0-9]{1,18})$", front or "")
             if not entry:  # a form entry may be frontmatter only
                 say(f"Left {rel} alone: it is not a form entry.")
                 continue
-            receipt = out / RECEIPTS / entry[1]
+            receipt = out / RECEIPTS / str(int(entry[1]))  # one receipt per number, however it is written
             if receipt.exists():
                 continue
             status = dav("PUT", f"{FOLDER}/{rel}", data, {"If-None-Match": "*"})[0]
@@ -533,7 +533,10 @@ def save_state(state, remembered=None):
 def folder_owner():
     status, body = dav("PROPFIND", FOLDER + "/", b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
                        b'<d:prop><oc:owner-id/></d:prop></d:propfind>', {"Depth": "0", "Content-Type": "application/xml"})
-    owner = ET.fromstring(body).find(".//{http://owncloud.org/ns}owner-id") if status == 207 else None
+    try:
+        owner = ET.fromstring(body).find(".//{http://owncloud.org/ns}owner-id") if status == 207 else None
+    except ET.ParseError:
+        return None
     return owner.text if owner is not None else None
 
 

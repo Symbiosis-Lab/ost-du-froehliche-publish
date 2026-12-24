@@ -132,6 +132,24 @@ class Inbox(unittest.TestCase):
         self.assertIn("is a link", self.receive_from(link))
         self.assertEqual(self.folder.puts, [])
 
+    def test_a_dangling_link_stops_delivery_without_being_read(self):
+        link = lambda out: (out / "Eingang/l.md").symlink_to(out / "gone.md")
+        self.assertIn("is a link", self.receive_from(link))
+        self.assertEqual(self.folder.puts, [])
+
+    def test_an_entry_number_written_with_leading_zeros_shares_its_receipt(self):
+        def pages(out):
+            (out / ".moss/data/forms/delivered").mkdir(parents=True)
+            (out / ".moss/data/forms/delivered/7").touch()
+            (out / "Eingang/z.md").write_bytes(b"---\nentry: 007\n---\nBody\n")
+        self.assertIsNone(self.receive_from(pages))
+        self.assertEqual(self.folder.puts, [])
+
+    def test_an_overlong_entry_number_is_not_a_form_entry(self):
+        write = lambda out: (out / "Eingang/n.md").write_bytes(b"---\nentry: " + b"9" * 300 + b"\n---\n")
+        self.assertIsNone(self.receive_from(write))
+        self.assertEqual(self.folder.puts, [])
+
     def test_inbox_pages_do_not_change_what_is_published(self):
         files = {"index.md": ("index.md", False, "v1", 0)}
         more = {**files, "Eingang/a.md": ("Eingang/a.md", False, "v2", 0)}
