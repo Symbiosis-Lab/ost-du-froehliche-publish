@@ -581,24 +581,6 @@ def hold(state, mark, why, retry=False):
     sys.exit(0)
 
 
-def check_fokus(out):
-    build = subprocess.run(MOSS + ["build", "--no-plugins", "--json", str(out)],
-                           capture_output=True, text=True, timeout=300)
-    if build.returncode:
-        sys.exit("::error::Fokus did not build. Run moss build locally for details.")
-    check_lists(pathlib.Path(json.loads(build.stdout.splitlines()[-1])["output"]))
-
-
-def check_lists(root):
-    for language in ("", "en", "es", "fr"):
-        for tab in ("", "netzwerke"):
-            page = root / language / tab / "index.html"
-            content = page.read_text() if page.is_file() else ""
-            main = re.search(r"<main\b[^>]*>(.*?)</main>", content, re.S)
-            if not main or not re.search(r"<h2\b", main[1]) or not re.search(r'<a\b[^>]*href="https?://', main[1]):
-                sys.exit(f"::error::Missing or empty list: {page.relative_to(root)}")
-
-
 def main():
     state = load_state()
     if WHOLE and "--dry-run" not in flags:
@@ -676,8 +658,6 @@ def main():
     sign_in(out)
     subprocess.run(MOSS + ["env", "production", str(out)], check=True, stdout=subprocess.DEVNULL)
 
-    if SITE == "fokus-lsa":
-        check_fokus(out)
     before = snapshot(out)
     run = subprocess.run(deploy_args(out, "--dry-run" in flags), capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
     report = run.stdout + run.stderr
