@@ -21,6 +21,7 @@ from pathlib import PurePosixPath as P
 ALL = None
 OST = "Ost, du Fröhliche"
 OST_ROW = dict(
+    moss="0.15.32",
     name=OST, home=f"{OST}.md",
     # pages that go out as they are; every other page is a stranger's
     ours={f"{OST}.md", "Ideen & Links eintragen.md", "footer.md"},
@@ -36,7 +37,7 @@ SITES = {
     "live": dict(OST_ROW, site="ost-du-froehliche", folder=OST),
     "test": dict(OST_ROW, site="ost-du-froehliche-staging", folder=OST + " (Test)"),
     # only Grit and we can write this folder, so all of it is the site's own; a run holds if a write link appears
-    "fokus-lsa": dict(site="fokus-lsa", folder="Fokus Sachsen-Anhalt", name="Fokus Sachsen-Anhalt", home="index.md",
+    "fokus-lsa": dict(site="fokus-lsa", moss="0.15.35", folder="Fokus Sachsen-Anhalt", name="Fokus Sachsen-Anhalt", home="index.md",
                       ours=ALL, guests=None, guest_categories=set()),
 }
 which = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -53,7 +54,7 @@ THEME = (".moss/config.toml", ".moss/redirects.json", ".moss/templates/", ".moss
 REMEMBERED = (".moss/state.toml", ".moss/deploy", ".moss/data")
 QUIET = 120
 RETRY = 600
-MOSS_VERSION = "0.15.32"  # the release her desktop runs
+MOSS_VERSION = row["moss"]  # the release the site's editors run
 MOSS = ["npx", "-y", f"@symbiosis-lab/moss@{MOSS_VERSION}"]
 # what moss keeps per computer (the key comes from the secret instead), and the paths it writes that go back
 LOCAL = (".moss/build.nosync/", ".moss/identity/", ".moss/keys/")
