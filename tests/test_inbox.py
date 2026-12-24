@@ -157,5 +157,34 @@ class Inbox(unittest.TestCase):
         self.assertNotEqual(self.m.fingerprint(files, False), self.m.fingerprint(more, False))
 
 
+class ProductionRecords(unittest.TestCase):
+    def test_a_moved_submission_is_published_as_a_record_on_production_too(self):
+        m = load("fokus-lsa")
+        entry = b'---\norganisation: "Verein"\nentry: 3\n---\n'
+        laid = {}
+        m.lay_out = lambda out, contents: laid.update(contents) or (_ for _ in ()).throw(StopIteration)
+        folder = Folder({".moss/config.toml": (CONFIG, '"c"'), "index.md": (b"Home", '"i"'),
+                         "Spenden/Demo/a.md": (entry, '"a"'), "Eingang/b.md": (entry, '"b"')})
+        m.dav = folder
+        m.listing = lambda: {"": ("", True, "root", 0), **{k: (k, False, e, 0) for k, (_, e) in folder.files.items()}}
+        m.load_state = lambda: {}
+        m.save_state = lambda *a: None
+        m.open_write_link = lambda: None
+        m.pay_owed = lambda state: None
+        m.fetch = lambda files: {k: folder.files[k][0] for k in files}
+        m.receive = lambda *a: None
+        m.time.sleep = lambda s: None
+        with patch.dict(os.environ, MOSS_PUBLIC_JSON="{}", MOSS_SECRET_KEY="k"), \
+                patch.object(m.subprocess, "run", return_value=Mock(returncode=0, stdout="", stderr="")), \
+                tempfile.TemporaryDirectory() as tmp, patch.object(m.tempfile, "mkdtemp", return_value=tmp):
+            try:
+                m.main()
+            except (StopIteration, SystemExit):
+                pass
+        self.assertIn(b"Verein", laid["Spenden/Demo/a.md"])
+        self.assertNotEqual(laid["Spenden/Demo/a.md"], entry)
+        self.assertEqual(laid["Eingang/b.md"], entry)
+
+
 if __name__ == "__main__":
     unittest.main()

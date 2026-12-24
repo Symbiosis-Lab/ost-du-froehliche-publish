@@ -40,7 +40,7 @@ SITES = {
     "test": dict(OST_ROW, site="ost-du-froehliche-staging", folder=OST + " (Test)"),
     # everyone the folder is shared with is trusted, so all of it is the site's own; a run holds on a public write link
     "fokus-lsa": dict(site="fokus-lsa", moss="0.15.35", folder="Fokus Sachsen-Anhalt", name="Fokus Sachsen-Anhalt", home="index.md",
-                      ours=ALL, guests=None, guest_categories=set()),
+                      ours=ALL, guests=None, guest_categories=set(), records_from_submissions=True),
     # the review copy: its form entries are delivered into the folder's inbox on every run
     "fokus-review": dict(site="fokus-lsa-review-21dez", moss="0.15.35", folder="Fokus Sachsen-Anhalt (Staging)",
                          name="Fokus Sachsen-Anhalt (Staging)", home="index.md", ours=ALL, guests=None, guest_categories=set(),
